@@ -29,8 +29,9 @@ public abstract class JDBCStorage extends Storage implements JDBCStorageService 
 
     public JDBCStorage(Properties properties,
                        ConnectionProperty connectionProperty,
-                       Table outboxTable) throws SQLException {
-        super(properties, connectionProperty, outboxTable);
+                       Table outboxTable,
+                       boolean clusterMode) throws SQLException {
+        super(properties, connectionProperty, outboxTable, clusterMode);
         this.snapshotIsolationEnabled = Boolean.parseBoolean(
                 connectionProperty.getFromProperty().getProperty("snapshotIsolationEnabled", "false"));
         this.slotName = connectionProperty.getFromProperty().getProperty("slotName", "");

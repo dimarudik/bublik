@@ -20,6 +20,7 @@ public class PostgresStorageFactory implements StorageFactory {
     public Storage create(Properties properties,
                           ConnectionProperty connectionProperty,
                           Table table,
+                          boolean clusterMode,
                           boolean isSource) throws SQLException {
         if (table == null) {
             String schemaName;
@@ -31,8 +32,8 @@ public class PostgresStorageFactory implements StorageFactory {
                 schemaName = properties.getProperty("outboxSchemaName") == null ? "public" : properties.getProperty("outboxSchemaName");
                 tableName = properties.getProperty("outboxTableName") == null ? "bublik_outbox" : properties.getProperty("outboxTableName");
             }
-            return new PostgresStorage(properties, connectionProperty, PostgresStorage.getDefaultTableName(schemaName, tableName));
+            return new PostgresStorage(properties, connectionProperty, PostgresStorage.getDefaultTableName(schemaName, tableName), clusterMode);
         }
-        return new PostgresStorage(properties, connectionProperty, table);
+        return new PostgresStorage(properties, connectionProperty, table, clusterMode);
     }
 }

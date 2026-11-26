@@ -19,8 +19,9 @@ abstract class ClickStorage extends Storage implements Source {
 
     public ClickStorage(Properties properties,
                         ConnectionProperty connectionProperty,
-                        Table outboxTable) {
-        super(properties, connectionProperty, outboxTable);
+                        Table outboxTable,
+                        boolean clusterMode) {
+        super(properties, connectionProperty, outboxTable, clusterMode);
         this.threadCount = connectionProperty.getThreadCount();
 //        this.clickClient = new ClickClient(getStorageClass().getProperties(), connectionProperty.getThreadCount());
         this.clickClient = new ClickClient(properties, connectionProperty.getThreadCount());
@@ -51,7 +52,7 @@ abstract class ClickStorage extends Storage implements Source {
     }
 
     @Override
-    public void createChunkTable() throws SQLException {
+    public void createChunkTable(List<Config> configs, int rows) throws SQLException {
 
     }
 
@@ -214,21 +215,6 @@ abstract class ClickStorage extends Storage implements Source {
 
     @Override
     public void preChecks(List<Config> configs) throws SQLException {
-
-    }
-
-    @Override
-    public boolean isMigrationFullyFinished() {
-        return true;
-    }
-
-    @Override
-    public boolean tryDistributedLock(long lockId) throws SQLException {
-        return true;
-    }
-
-    @Override
-    public void releaseDistributedLock(long lockId) throws SQLException {
 
     }
 }

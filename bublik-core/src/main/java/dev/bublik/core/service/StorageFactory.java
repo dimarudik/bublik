@@ -13,6 +13,7 @@ public interface StorageFactory {
     Storage create(Properties properties,
                    ConnectionProperty connectionProperty,
                    Table table,
+                   boolean clusterMode,
                    boolean isSource) throws SQLException;
     default String getVersion() {
         try (InputStream is = this.getClass().getResourceAsStream("/bublik-plugin.properties")) {

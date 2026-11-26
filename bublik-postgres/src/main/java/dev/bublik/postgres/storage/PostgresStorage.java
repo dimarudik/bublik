@@ -43,8 +43,9 @@ public class PostgresStorage extends JDBCStorage {
 
     public PostgresStorage(Properties properties,
                            ConnectionProperty connectionProperty,
-                           Table outboxTable) throws SQLException {
-        super(properties, connectionProperty, outboxTable);
+                           Table outboxTable,
+                           boolean clusterMode) throws SQLException {
+        super(properties, connectionProperty, outboxTable, clusterMode);
     }
 
     private PostgresStorage(Builder builder) {
@@ -83,6 +84,7 @@ public class PostgresStorage extends JDBCStorage {
         return PostgresStorage.getDefaultTableName("public", "bublik_outbox");
     }
 
+/*
     @Override
     public void resetProcessedChunks(Storage targetStorage) throws SQLException {
         try (Connection connection = this.getPoolConnection();
@@ -98,29 +100,47 @@ public class PostgresStorage extends JDBCStorage {
             connection.commit();
         }
     }
+*/
 
     @Override
-    public boolean tryDistributedLock(long lockId) throws SQLException {
+    public Connection tryDistributedLock(long lockId) throws SQLException {
         String sql = "SELECT pg_try_advisory_lock(?)";
-        try (Connection conn = this.getPoolConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
+        Connection conn = this.getPoolConnection();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, lockId);
             try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    return rs.getBoolean(1);
+                if (rs.next() && rs.getBoolean(1)) {
+                    return conn;
                 }
             }
+            conn.close();
+            return null;
         }
-        return false;
     }
 
     @Override
-    public void releaseDistributedLock(long lockId) throws SQLException {
+    public void releaseDistributedLock(Connection connection, long lockId) throws SQLException {
+        if (connection == null) return;
         String sql = "SELECT pg_advisory_unlock(?)";
-        try (Connection conn = this.getPoolConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setLong(1, lockId);
             ps.execute();
+        } finally {
+            connection.close();
+        }
+    }
+
+    @Override
+    public Connection acquireDistributedLock(long lockId) throws SQLException {
+        String sql = "SELECT pg_advisory_lock(?)";
+        Connection conn = this.getPoolConnection();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, lockId);
+            ps.execute(); // Ждет освобождения блокировки, если её держит другой под
+            return conn;
+        } catch (SQLException e) {
+            try { conn.close(); } catch (Exception ignored) {}
+            throw e;
         }
     }
 
@@ -193,69 +213,80 @@ public class PostgresStorage extends JDBCStorage {
         }
 
         try {
-            String chunkTableName = getOutboxTable().tableToString();
+            if (!clusterMode) {
+                for (TableMigrationContext ctx : contexts) {
+                    try (PreparedStatement ps = connection.prepareStatement(ctx.chunkLookupSql())) {
+                        ps.setString(1, ctx.config().fromTaskName());
+                        try (ResultSet rs = ps.executeQuery()) {
+                            while (rs.next()) {
+                                chunks.add(getChunk(rs, ctx, targetStorage));
+                            }
+                        }
+                    }
+                }
+            } else {
+                String chunkTableName = getOutboxTable().tableToString();
 
-            String findForeignPodsSql = "SELECT DISTINCT uuid FROM " + chunkTableName +
-                    " WHERE status IN ('ASSIGNED', 'LOCKED') AND uuid <> ? ";
+                String findForeignPodsSql = "SELECT DISTINCT uuid FROM " + chunkTableName +
+                        " WHERE status IN ('ASSIGNED', 'LOCKED') AND uuid <> ? ";
 
-            // Тут поток помечает заблокированными на себя чанки погибшего пода
-            try (PreparedStatement psFind = connection.prepareStatement(findForeignPodsSql)) {
-                psFind.setString(1, this.getInstanceUuid());
+                // Тут поток помечает заблокированными на себя чанки погибшего пода
+                try (PreparedStatement psFind = connection.prepareStatement(findForeignPodsSql)) {
+                    psFind.setString(1, this.getInstanceUuid());
 
-                try (ResultSet rsFind = psFind.executeQuery()) {
-                    while (rsFind.next()) {
-                        String foreignUuid = rsFind.getString("uuid");
+                    try (ResultSet rsFind = psFind.executeQuery()) {
+                        while (rsFind.next()) {
+                            String foreignUuid = rsFind.getString("uuid");
 
-                        String checkLockSql = "SELECT pg_try_advisory_xact_lock(hashtext(?))";
-                        try (PreparedStatement psCheck = connection.prepareStatement(checkLockSql)) {
-                            psCheck.setString(1, foreignUuid);
-                            try (ResultSet rsLock = psCheck.executeQuery()) {
-                                if (rsLock.next() && rsLock.getBoolean(1)) {
-                                    String stealSql = "UPDATE " + chunkTableName +
-                                            " SET uuid = ?, status = 'LOCKED' " +
-                                            " WHERE status IN ('ASSIGNED', 'LOCKED') AND uuid = ? ";
-                                    try (PreparedStatement psSteal = connection.prepareStatement(stealSql)) {
-                                        psSteal.setString(1, this.getInstanceUuid());
-                                        psSteal.setString(2, foreignUuid);
-                                        int stolenCount = psSteal.executeUpdate();
-                                        log.log(System.Logger.Level.WARNING, "Failover: Успешно угнано {0} чанков у погибшего пода {1}", stolenCount, foreignUuid);
+                            String checkLockSql = "SELECT pg_try_advisory_xact_lock(hashtext(?))";
+                            try (PreparedStatement psCheck = connection.prepareStatement(checkLockSql)) {
+                                psCheck.setString(1, foreignUuid);
+                                try (ResultSet rsLock = psCheck.executeQuery()) {
+                                    if (rsLock.next() && rsLock.getBoolean(1)) {
+                                        String stealSql = "UPDATE " + chunkTableName +
+                                                " SET uuid = ?, status = 'LOCKED' " +
+                                                " WHERE status IN ('ASSIGNED', 'LOCKED') AND uuid = ? ";
+                                        try (PreparedStatement psSteal = connection.prepareStatement(stealSql)) {
+                                            psSteal.setString(1, this.getInstanceUuid());
+                                            psSteal.setString(2, foreignUuid);
+                                            int stolenCount = psSteal.executeUpdate();
+                                            log.log(System.Logger.Level.WARNING, "Failover: Успешно угнано {0} чанков у погибшего пода {1}", stolenCount, foreignUuid);
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-//            contexts.stream().map(TableMigrationContext::chunkLookupSql)
-//                    .forEach(sql -> log.log(System.Logger.Level.INFO, "sql: {0}", sql));
-            // Тут поток помечает заблокированными на себя свободные чанки
-            for (TableMigrationContext ctx : contexts) {
-                List<Long> capturedIds = new ArrayList<>();
-                try (PreparedStatement ps = connection.prepareStatement(ctx.chunkLookupSql())) {
-                    ps.setString(1, ctx.config().fromTaskName());
-                    try (ResultSet rs = ps.executeQuery()) {
-                        while (rs.next()) {
-                            Chunk<?, ?, ?, ?> chunk = getChunk(rs, ctx, targetStorage);
-                            chunks.add(chunk);
-                            capturedIds.add((Long) chunk.getId());
+                // Тут поток помечает заблокированными на себя свободные чанки
+                for (TableMigrationContext ctx : contexts) {
+                    List<Long> capturedIds = new ArrayList<>();
+                    try (PreparedStatement ps = connection.prepareStatement(ctx.chunkLookupSql())) {
+                        ps.setString(1, ctx.config().fromTaskName());
+                        try (ResultSet rs = ps.executeQuery()) {
+                            while (rs.next()) {
+                                Chunk<?, ?, ?, ?> chunk = getChunk(rs, ctx, targetStorage);
+                                chunks.add(chunk);
+                                capturedIds.add((Long) chunk.getId());
+                            }
+                        }
+                    }
+
+                    if (!capturedIds.isEmpty()) {
+                        try (PreparedStatement psUpdate = connection.prepareStatement(
+                                DML_UPDATE_STATUS_CHUNK_TABLE_LOCKED.replace("$tableName", chunkTableName))) {
+                            for (Long id : capturedIds) {
+                                psUpdate.setString(1, this.getInstanceUuid());
+                                psUpdate.setLong(2, id);
+                                psUpdate.addBatch();
+                            }
+                            psUpdate.executeBatch();
                         }
                     }
                 }
-
-                if (!capturedIds.isEmpty()) {
-                    try (PreparedStatement psUpdate = connection.prepareStatement(
-                            DML_UPDATE_STATUS_CHUNK_TABLE_LOCKED.replace("$tableName", chunkTableName))) {
-                        for (Long id : capturedIds) {
-                            psUpdate.setString(1, this.getInstanceUuid());
-                            psUpdate.setLong(2, id);
-                            psUpdate.addBatch();
-                        }
-                        psUpdate.executeBatch();
-                    }
-                }
+                connection.commit();
             }
-            connection.commit();
         } catch (SQLException e) {
             try { connection.rollback(); } catch (Exception ex) {}
             throw e;
@@ -273,6 +304,53 @@ public class PostgresStorage extends JDBCStorage {
             ps.setString(1, getInstanceUuid());
             ps.executeQuery();
         }
+    }
+
+    @Override
+    public void waitForTablesToExist(Storage targetStorage, List<Config> configs) throws SQLException {
+        if (!clusterMode) return;
+        String taskName = configs.getFirst().fromTaskName();
+        String checkChunksSql = "SELECT 1 FROM " + getOutboxTable().tableToString() + " WHERE task_name = ? LIMIT 1";
+
+        int attempts = 0;
+        while (attempts < 120) {
+            try (Connection sourceConnection = getPoolConnection()) {
+                // 1. Проверяем, что таблица чанков существует И лидер уже закоммитил в неё нарезанные чанки
+                boolean chunksReady = false;
+                if (getOutboxTable().exists(sourceConnection)) {
+                    try (PreparedStatement ps = sourceConnection.prepareStatement(checkChunksSql)) {
+                        ps.setString(1, taskName);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            chunksReady = rs.next();
+                        }
+                    }
+                }
+
+                // 2. Проверяем outbox на приемнике, только если приемник — JDBC
+                boolean outboxReady = true;
+                if (targetStorage instanceof JDBCStorage jdbcTarget) {
+                    try (Connection targetConnection = jdbcTarget.getPoolConnection()) {
+                        outboxReady = jdbcTarget.getOutboxTable().exists(targetConnection);
+                    }
+                }
+
+                if (chunksReady && outboxReady) {
+                    log.log(System.Logger.Level.INFO, "Infrastructure and chunks are verified and ready. Proceeding to migration.");
+                    return;
+                }
+            } catch (Exception ignored) {
+                // Игнорируем ошибки (например, если таблица еще не создана) и ждем следующую попытку
+            }
+
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException("Infrastructure readiness polling interrupted", e);
+            }
+            attempts++;
+        }
+        throw new RuntimeException("Timeout exceeded for table and chunks creation by the Cluster Leader (1 min)!");
     }
 
     @Override
@@ -407,24 +485,38 @@ public class PostgresStorage extends JDBCStorage {
     // Тут формируется список необработанных чанков, принадлежащих данному поду, в количестве threadCount * 4
     @Override
     public String buildStartEndOfChunk(Config config, Table sourceTable) {
-        if (ignorePrimaryKeyFailures) {
-            return "SELECT chunk_id, uuid, start_page, end_page, task_name, status FROM " +
-                    getOutboxTable().tableToString() + " WHERE " +
-                    "task_name = ? " +
-                    " AND ( " +
-                    "    status IN ('UNASSIGNED') " +
-                    "    OR (status IN ('ASSIGNED', 'LOCKED') AND uuid = '" + getInstanceUuid() + "') " +
-                    " ) " +
-                    " LIMIT " + threadCount * 4 + " FOR UPDATE SKIP LOCKED";
+        if (!clusterMode) {
+            if (ignorePrimaryKeyFailures) {
+                return "SELECT chunk_id, uuid, start_page, end_page, task_name, status FROM " +
+                        getOutboxTable().tableToString() + " WHERE " +
+                        "task_name = ? AND status IN ('UNASSIGNED') " +
+                        " LIMIT " + threadCount * 4;
+            } else {
+                return "SELECT chunk_id, uuid, start_page, end_page, task_name, status FROM " +
+                        getOutboxTable().tableToString() + " WHERE " +
+                        "task_name = ? AND status IN ('UNASSIGNED', 'PROCESSED_WITH_ERROR') " +
+                        " LIMIT " + threadCount * 4;
+            }
         } else {
-            return "SELECT chunk_id, uuid, start_page, end_page, task_name, status FROM " +
-                    getOutboxTable().tableToString() + " WHERE " +
-                    "task_name = ? " +
-                    " AND ( " +
-                    "    status IN ('UNASSIGNED', 'PROCESSED_WITH_ERROR') " +
-                    "    OR (status IN ('ASSIGNED', 'LOCKED') AND uuid = '" + getInstanceUuid() + "') " +
-                    " ) " +
-                    " LIMIT " + threadCount * 4 + " FOR UPDATE SKIP LOCKED";
+            if (ignorePrimaryKeyFailures) {
+                return "SELECT chunk_id, uuid, start_page, end_page, task_name, status FROM " +
+                        getOutboxTable().tableToString() + " WHERE " +
+                        "task_name = ? " +
+                        " AND ( " +
+                        "    status IN ('UNASSIGNED') " +
+                        "    OR (status IN ('ASSIGNED', 'LOCKED') AND uuid = '" + getInstanceUuid() + "') " +
+                        " ) " +
+                        " LIMIT " + threadCount * 4 + " FOR UPDATE SKIP LOCKED";
+            } else {
+                return "SELECT chunk_id, uuid, start_page, end_page, task_name, status FROM " +
+                        getOutboxTable().tableToString() + " WHERE " +
+                        "task_name = ? " +
+                        " AND ( " +
+                        "    status IN ('UNASSIGNED', 'PROCESSED_WITH_ERROR') " +
+                        "    OR (status IN ('ASSIGNED', 'LOCKED') AND uuid = '" + getInstanceUuid() + "') " +
+                        " ) " +
+                        " LIMIT " + threadCount * 4 + " FOR UPDATE SKIP LOCKED";
+            }
         }
     }
 
@@ -1773,57 +1865,64 @@ public class PostgresStorage extends JDBCStorage {
     public void fulfillChunks(List<Config> configs,
                               boolean sync,
                               int required) throws SQLException {
+        if (clusterMode) return;
         try (Connection connection = getPoolConnection()) {
-            for (Config config : configs) {
-                long reltuples = 0;
-                long relpages = 0;
-                long max_end_page;
-                Table table = configToTable(config.fromSchemaName(), config.fromTableName());
-
-                try (PreparedStatement preparedStatement = connection.prepareStatement(SQL_NUMBER_OF_TUPLES)) {
-                    preparedStatement.setString(1, table.getSchemaName().toLowerCase());
-                    preparedStatement.setString(2, table.getFinalTableName(false));
-                    try (ResultSet resultSet = preparedStatement.executeQuery()) {
-                        while (resultSet.next()) {
-                            reltuples = resultSet.getLong("reltuples");
-                            relpages = resultSet.getLong("relpages");
-                        }
-                    }
-                }
-
-                long heap_blks_total = getTotalPagesOfTable(connection, table);
-                long v = reltuples <= 0 && relpages <= 1 ? relpages + 1 :
-                        (int) Math.round(relpages / (reltuples / (double) required));
-                long pagesInChunk = Math.min(v, relpages + 1);
-                log.log(System.Logger.Level.DEBUG,
-                        "{0}.{1} \t\t\t relpages : {2}\t heap_blks_total : {3}\t reltuples : {4}\t rowsInChunk : {5}\t pagesInChunk : {6} ",
-                        config.fromSchemaName(),
-                        config.fromTableName(),
-                        relpages,
-                        heap_blks_total,
-                        reltuples,
-                        (double) required,
-                        pagesInChunk);
-                insertCtidChunksV2(connection, config, table, 0, relpages, pagesInChunk,
-                        ChunkStatus.UNASSIGNED, required, getOutboxTable().tableToString());
-
-                max_end_page = getMaxEndPageOfChunks(connection, config, getOutboxTable().tableToString());
-
-                // всавка последних чанков
-                if (heap_blks_total > max_end_page) {
-                    insertCtidChunksV2(connection, config, table, max_end_page, heap_blks_total,
-                            pagesInChunk, ChunkStatus.UNASSIGNED, required, getOutboxTable().tableToString());
-                    max_end_page = getMaxEndPageOfChunks(connection, config, getOutboxTable().tableToString());
-                }
-
-                // вставка чанка для снапшота
-                if (this.snapshotIsolationEnabled) {
-                    insertCtidChunkForSnapshot(connection, config, table, max_end_page, heap_blks_total,
-                            pagesInChunk, ChunkStatus.UNASSIGNED, required, getOutboxTable().tableToString());
-                }
-            }
+            fulfillChunks(configs, required, connection);
             connection.commit();
             log.log(System.Logger.Level.INFO, "Chunk table {0} fulfilled successfully", getOutboxTable().tableToString());
+        }
+    }
+
+    private void fulfillChunks(List<Config> configs,
+                               int required,
+                               Connection connection) throws SQLException {
+        for (Config config : configs) {
+            long reltuples = 0;
+            long relpages = 0;
+            long max_end_page;
+            Table table = configToTable(config.fromSchemaName(), config.fromTableName());
+
+            try (PreparedStatement preparedStatement = connection.prepareStatement(SQL_NUMBER_OF_TUPLES)) {
+                preparedStatement.setString(1, table.getSchemaName().toLowerCase());
+                preparedStatement.setString(2, table.getFinalTableName(false));
+                try (ResultSet resultSet = preparedStatement.executeQuery()) {
+                    while (resultSet.next()) {
+                        reltuples = resultSet.getLong("reltuples");
+                        relpages = resultSet.getLong("relpages");
+                    }
+                }
+            }
+
+            long heap_blks_total = getTotalPagesOfTable(connection, table);
+            long v = reltuples <= 0 && relpages <= 1 ? relpages + 1 :
+                    (int) Math.round(relpages / (reltuples / (double) required));
+            long pagesInChunk = Math.min(v, relpages + 1);
+            log.log(System.Logger.Level.DEBUG,
+                    "{0}.{1} \t\t\t relpages : {2}\t heap_blks_total : {3}\t reltuples : {4}\t rowsInChunk : {5}\t pagesInChunk : {6} ",
+                    config.fromSchemaName(),
+                    config.fromTableName(),
+                    relpages,
+                    heap_blks_total,
+                    reltuples,
+                    (double) required,
+                    pagesInChunk);
+            insertCtidChunksV2(connection, config, table, 0, relpages, pagesInChunk,
+                    ChunkStatus.UNASSIGNED, required, getOutboxTable().tableToString());
+
+            max_end_page = getMaxEndPageOfChunks(connection, config, getOutboxTable().tableToString());
+
+            // всавка последних чанков
+            if (heap_blks_total > max_end_page) {
+                insertCtidChunksV2(connection, config, table, max_end_page, heap_blks_total,
+                        pagesInChunk, ChunkStatus.UNASSIGNED, required, getOutboxTable().tableToString());
+                max_end_page = getMaxEndPageOfChunks(connection, config, getOutboxTable().tableToString());
+            }
+
+            // вставка чанка для снапшота
+            if (this.snapshotIsolationEnabled) {
+                insertCtidChunkForSnapshot(connection, config, table, max_end_page, heap_blks_total,
+                        pagesInChunk, ChunkStatus.UNASSIGNED, required, getOutboxTable().tableToString());
+            }
         }
     }
 
@@ -1861,13 +1960,28 @@ public class PostgresStorage extends JDBCStorage {
     }
 
     @Override
-    public void createChunkTable() throws SQLException {
+    public void createChunkTable(List<Config> configs, int rows) throws SQLException {
         try (Connection connection = this.getPoolConnection();
              Statement createTable = connection.createStatement()) {
-            createTable.executeUpdate(DDL_CREATE_CHUNK_TABLE.replace("$tableName",
-                    getOutboxTable().tableToString()));
-            connection.commit();
-            log.log(System.Logger.Level.INFO, "Chunk table {0} created successfully", getOutboxTable().tableToString());
+            if (!clusterMode) {
+                createTable.executeUpdate(DDL_CREATE_CHUNK_TABLE.replace("$tableName",
+                        getOutboxTable().tableToString()));
+                connection.commit();
+                log.log(System.Logger.Level.INFO, "Chunk table {0} created successfully", getOutboxTable().tableToString());
+            } else {
+                createTable.executeUpdate(DDL_CREATE_CHUNK_TABLE.replace("$tableName",
+                        getOutboxTable().tableToString()));
+                log.log(System.Logger.Level.INFO, "Chunk table {0} created successfully", getOutboxTable().tableToString());
+                fulfillChunks(configs, rows, connection);
+/*
+                try {
+                    Thread.sleep(2_000);
+                } catch (InterruptedException e) {
+                    throw new RuntimeException(e);
+                }
+*/
+                connection.commit();
+            }
         } catch (SQLException e) {
             log.log(System.Logger.Level.ERROR, "Chunk table {0} already exists", getOutboxTable().tableToString());
             throw new SQLException(e);

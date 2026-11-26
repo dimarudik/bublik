@@ -39,8 +39,9 @@ public class ClickHouseStorage extends ClickStorage {
 
     public ClickHouseStorage(Properties properties,
                              ConnectionProperty connectionProperty,
-                             Table outboxTable) {
-        super(properties, connectionProperty, outboxTable);
+                             Table outboxTable,
+                             boolean clusterMode) {
+        super(properties, connectionProperty, outboxTable, clusterMode);
     }
 
     private ClickHouseStorage(Builder builder) {

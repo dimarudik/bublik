@@ -16,7 +16,11 @@ public class CassandraStorageFactory implements StorageFactory {
     }
 
     @Override
-    public Storage create(Properties properties, ConnectionProperty connectionProperty, Table table, boolean isSource) throws SQLException {
-        return new CassandraStorage(properties, connectionProperty, table);
+    public Storage create(Properties properties,
+                          ConnectionProperty connectionProperty,
+                          Table table,
+                          boolean clusterMode,
+                          boolean isSource) throws SQLException {
+        return new CassandraStorage(properties, connectionProperty, table, clusterMode);
     }
 }

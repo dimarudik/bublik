@@ -16,7 +16,11 @@ public class KafkaStorageFactory implements StorageFactory {
     }
 
     @Override
-    public Storage create(Properties properties, ConnectionProperty connectionProperty, Table table, boolean isSource) throws SQLException {
-        return new KafkaStorage(properties, connectionProperty, table);
+    public Storage create(Properties properties,
+                          ConnectionProperty connectionProperty,
+                          Table table,
+                          boolean clusterMode,
+                          boolean isSource) throws SQLException {
+        return new KafkaStorage(properties, connectionProperty, table, clusterMode);
     }
 }

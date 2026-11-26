@@ -989,7 +989,7 @@ public class PostgresToPostgresTest {
             statement.executeUpdate("drop table " + chunkTable.getSchemaName() + "." + chunkTable.getTableName());
             statement.executeUpdate("drop table " + outboxTable.getSchemaName() + "." + outboxTable.getTableName());
         } catch (SQLException e) {
-            throw new RuntimeException(e);
+//            throw new RuntimeException(e);
         }
 
         ConnectionProperty connectionProperty = connectionProperty(
@@ -1213,7 +1213,6 @@ public class PostgresToPostgresTest {
             throw new RuntimeException(e);
         }
 
-//        Thread.sleep(900_000);
         TestResult result2 = getResultCount(
                 "./postgresql/postgresql/yaml/pg2pg.yaml",
                 "postgresql/postgresql/json/notNullFailure.json",
