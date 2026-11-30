@@ -2,6 +2,7 @@ package dev.bublik.core.storage;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import dev.bublik.core.constants.TransferMode;
 import dev.bublik.core.model.*;
 import dev.bublik.core.service.JDBCStorageService;
 
@@ -29,8 +30,10 @@ public abstract class JDBCStorage extends Storage implements JDBCStorageService 
 
     public JDBCStorage(Properties properties,
                        ConnectionProperty connectionProperty,
-                       Table outboxTable) throws SQLException {
-        super(properties, connectionProperty, outboxTable);
+                       Table outboxTable,
+                       boolean clusterMode,
+                       TransferMode transferMode) throws SQLException {
+        super(properties, connectionProperty, outboxTable, clusterMode, transferMode);
         this.snapshotIsolationEnabled = Boolean.parseBoolean(
                 connectionProperty.getFromProperty().getProperty("snapshotIsolationEnabled", "false"));
         this.slotName = connectionProperty.getFromProperty().getProperty("slotName", "");

@@ -26,8 +26,10 @@ public class OracleStorage extends JDBCStorage {
 
     public OracleStorage(Properties properties,
                          ConnectionProperty connectionProperty,
-                         Table outboxTable) throws SQLException {
-        super(properties, connectionProperty, outboxTable);
+                         Table outboxTable,
+                         boolean clusterMode,
+                         TransferMode transferMode) throws SQLException {
+        super(properties, connectionProperty, outboxTable, clusterMode, transferMode);
     }
 
     private OracleStorage(Builder builder) {
@@ -50,21 +52,6 @@ public class OracleStorage extends JDBCStorage {
             validate();
             return new OracleStorage(this);
         }
-    }
-
-    @Override
-    public boolean isMigrationFullyFinished() {
-        return true;
-    }
-
-    @Override
-    public boolean tryDistributedLock(long lockId) throws SQLException {
-        return true;
-    }
-
-    @Override
-    public void releaseDistributedLock(long lockId) throws SQLException {
-
     }
 
     @Override
@@ -299,7 +286,7 @@ public class OracleStorage extends JDBCStorage {
     }
 
     @Override
-    public void createChunkTable() throws SQLException {}
+    public void createChunkTable(List<Config> configs, int rows) throws SQLException {}
 
     @Override
     public void dropChunkTable(List<Config> configs) throws SQLException {

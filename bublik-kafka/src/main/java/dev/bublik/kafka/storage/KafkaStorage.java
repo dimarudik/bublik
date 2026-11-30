@@ -39,15 +39,22 @@ public class KafkaStorage extends Storage {
     private final Map<String, AvroRowProducer> producerCache = new ConcurrentHashMap<>();
     private final Map<String, ObjectRowProducer> valueCache = new ConcurrentHashMap<>();
 
-    protected KafkaStorage(Properties properties, ConnectionProperty connectionProperty) {
-        super(properties, connectionProperty);
+    protected KafkaStorage(Properties properties,
+                           ConnectionProperty connectionProperty,
+                           boolean clusterMode,
+                           TransferMode transferMode) {
+        super(properties, connectionProperty, clusterMode, transferMode);
         Properties kafkaProperties = buildKafkaProperties(connectionProperty.getToProperties());
         this.kafkaProducer = new KafkaProducer<>(kafkaProperties);
         this.topic = connectionProperty.getToProperties().get("topic");
     }
 
-    public KafkaStorage(Properties properties, ConnectionProperty connectionProperty, Table outboxTable) {
-        this(properties, connectionProperty);
+    public KafkaStorage(Properties properties,
+                        ConnectionProperty connectionProperty,
+                        Table outboxTable,
+                        boolean clusterMode,
+                        TransferMode transferMode) {
+        this(properties, connectionProperty, clusterMode, transferMode);
     }
 
     private KafkaStorage(Builder builder) {
@@ -214,7 +221,7 @@ public class KafkaStorage extends Storage {
     }
 
     @Override
-    public void createChunkTable() throws SQLException {
+    public void createChunkTable(List<Config> configs, int rows) throws SQLException {
 
     }
 
@@ -520,21 +527,6 @@ public class KafkaStorage extends Storage {
 
     @Override
     public <K, T, S extends AutoCloseable, R> void flushBuffer(Chunk<K, T, S, R> chunk) {
-
-    }
-
-    @Override
-    public boolean isMigrationFullyFinished() {
-        return true;
-    }
-
-    @Override
-    public boolean tryDistributedLock(long lockId) throws SQLException {
-        return true;
-    }
-
-    @Override
-    public void releaseDistributedLock(long lockId) throws SQLException {
 
     }
 }

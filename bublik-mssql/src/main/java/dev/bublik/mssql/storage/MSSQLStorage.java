@@ -23,8 +23,10 @@ public class MSSQLStorage extends JDBCStorage {
 
     public MSSQLStorage(Properties properties,
                         ConnectionProperty connectionProperty,
-                        Table outboxTable) throws SQLException {
-        super(properties, connectionProperty, outboxTable);
+                        Table outboxTable,
+                        boolean clusterMode,
+                        TransferMode transferMode) throws SQLException {
+        super(properties, connectionProperty, outboxTable, clusterMode, transferMode);
     }
 
     private MSSQLStorage(Builder builder) {
@@ -219,7 +221,7 @@ public class MSSQLStorage extends JDBCStorage {
     }
 
     @Override
-    public void createChunkTable() throws SQLException {
+    public void createChunkTable(List<Config> configs, int rows) throws SQLException {
 //        if (getOutboxTable() == null) setOutboxTable(new DummyTable("dbo", "_chunk"));
         Connection connection = this.getPoolConnection();
         createSequence(connection, false);
@@ -558,20 +560,5 @@ public class MSSQLStorage extends JDBCStorage {
     @Override
     public Table getDefaultTargetOutboxTable() {
         return new MSSQLTable.Builder("dbo","bublik_outbox").build();
-    }
-
-    @Override
-    public boolean isMigrationFullyFinished() {
-        return true;
-    }
-
-    @Override
-    public boolean tryDistributedLock(long lockId) throws SQLException {
-        return true;
-    }
-
-    @Override
-    public void releaseDistributedLock(long lockId) throws SQLException {
-
     }
 }

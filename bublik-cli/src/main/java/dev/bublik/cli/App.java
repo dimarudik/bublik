@@ -44,13 +44,15 @@ public class App {
         Option mappingDefOption = createOptionValue("m", "mapping-definitions", "json file", "file name with mapping definitions of tables");
         Option helpOption = createOptionNoArg("h", "help", "Help message");
         Option modeOption = createOptionValue("s", "mode", "COPY|UPSERT", "transfer mode execution context (default: COPY)");
+        Option clusterOption = createOptionNoArg("d", "distributed", "enable distributed cluster mode for Kubernetes (default: false)");
 
         options
                 .addOption(createChunkOption)
                 .addOption(connectionConfigOption)
                 .addOption(mappingDefOption)
                 .addOption(helpOption)
-                .addOption(modeOption);
+                .addOption(modeOption)
+                .addOption(clusterOption);
 
         CommandLineParser parser = new DefaultParser();
         CommandLine cmd;
@@ -99,7 +101,7 @@ public class App {
                 properties = envConnectionProperty();
             }
 
-            runProcess(properties, configs, rowsParameter, transferMode);
+            runProcess(properties, configs, rowsParameter, transferMode, cmd.hasOption(clusterOption));
 
         } else {
             formatter.printHelp(HELP_MESSAGE, options);
@@ -109,28 +111,23 @@ public class App {
     public static Storage2Storage runProcess(ConnectionProperty property,
                                   List<Config> configs,
                                   int rowsParameter) {
-        return runProcess(property, configs, rowsParameter, TransferMode.COPY);
+        return runProcess(property, configs, rowsParameter, TransferMode.COPY, false);
     }
 
     public static Storage2Storage runProcess(ConnectionProperty property,
                                              List<Config> configs,
                                              int rowsParameter,
                                              TransferMode mode) {
+        return runProcess(property, configs, rowsParameter, mode, false);
+    }
+
+    public static Storage2Storage runProcess(ConnectionProperty property,
+                                             List<Config> configs,
+                                             int rowsParameter,
+                                             TransferMode mode,
+                                             boolean clusterMode) {
         try {
-/*
-            Table chunkTable = null;
-            Table outboxTable = null;
-            if (property.getFromProperty().containsKey("chunkSchemaName") && property.getFromProperty().containsKey("chunkTableName")) {
-                chunkTable = new DummyTable((String) property.getFromProperty().get("chunkSchemaName"),
-                        (String) property.getFromProperty().get("chunkTableName"));
-            }
-            if (property.getToProperty().containsKey("outboxSchemaName") && property.getToProperty().containsKey("outboxTableName")) {
-                outboxTable = new DummyTable((String) property.getToProperty().get("outboxSchemaName"),
-                        (String) property.getToProperty().get("outboxTableName"));
-            }
-            return StorageService.init(property, configs, rowsParameter, chunkTable, outboxTable, mode);
-*/
-            return StorageService.init(property, configs, rowsParameter, mode);
+            return StorageService.init(property, configs, rowsParameter, mode, clusterMode);
         } catch (SQLException e) {
             log.error("SQL Engine Fail [{}]: {}", e.getSQLState(), e.getMessage());
         } catch (Exception r) {

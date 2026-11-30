@@ -28,6 +28,8 @@ import static dev.bublik.core.util.Utils.getStackTrace;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class PostgresToPostgresTest {
+    private static final System.Logger log = System.getLogger(PostgresToPostgresTest.class.getName());
+
     private static int rows = 50000;
     private static boolean sync = false;
     private static JdbcDatabaseContainer<?> source = new PostgreSQLContainer<>("postgres")
@@ -877,7 +879,9 @@ public class PostgresToPostgresTest {
     }
 
     @Test
-    void sumCountHashWithParallelLoad() throws Exception {
+    void sumCountHashWithLongTrx() throws Exception {
+        log.log(System.Logger.Level.INFO, "Starting test sumCountHashWithParallelLoad...");
+
         CountDownLatch longTxStarted = new CountDownLatch(1);
         CountDownLatch xminCaptured = new CountDownLatch(1);
 
@@ -967,9 +971,7 @@ public class PostgresToPostgresTest {
             }
         });
 
-        TestResult result = null;
-        try {
-            result = getResultCount(
+        TestResult result = getResultCount(
                     "./postgresql/postgresql/yaml/pg2pg_sum_hash.yaml",
                     "./postgresql/postgresql/json/sumCount.json",
                     10_000,
@@ -977,37 +979,39 @@ public class PostgresToPostgresTest {
                     getJdbcProperties(source),
                     getJdbcProperties(target),
                     TransferMode.COPY);
-        } catch (Exception e) {
-            System.out.println(getStackTrace(e));
-        }
 
         backgroundLoadTask.get();
-
-        try (Connection connection = DriverManager.getConnection(getJdbcProperties(source).getProperty("url"), getJdbcProperties(source));
-             Statement statement = connection.createStatement()) {
-            statement.executeUpdate("drop table " + chunkTable.getSchemaName() + "." + chunkTable.getTableName());
-            statement.executeUpdate("drop table " + outboxTable.getSchemaName() + "." + outboxTable.getTableName());
-        } catch (SQLException e) {
-            throw new RuntimeException(e);
-        }
+        boolean isSuccessful = result.storage2Storage().source().isSuccessful();
+//        String xMin = result.storage2Storage().source().unwrap(PostgresStorage.class).getxMin();
 
         ConnectionProperty connectionProperty = connectionProperty(
                 PostgresToPostgresTest.class.getResourceAsStream("/postgresql/postgresql/yaml/pg2pg_sum_hash.yaml"));
         List<Config> configsTmp = getConfigs(
                 PostgresToPostgresTest.class.getResourceAsStream("/postgresql/postgresql/json/sumCount.json"));
         Config configFirst = configsTmp.getFirst();
-        List<Config> configs = new ArrayList<>();
+        List<Config> configs1 = new ArrayList<>(List.of(Config
+                .builder()
+                .from(configFirst.fromSchemaName(), configFirst.fromTableName())
+                .to(configFirst.toSchemaName(), configFirst.toTableName())
+                .columnToColumn(configFirst.columnToColumn())
+                .build()));
         String fetchWhereClause = "xmin::text::bigint >= " + xMin;
+        System.out.println(fetchWhereClause + " isSuccessful: " + isSuccessful);
         System.out.println(fetchWhereClause);
-        Config config = Config
+        List<Config> configs2 = new ArrayList<>(List.of(Config
                 .builder()
                 .from(configFirst.fromSchemaName(), configFirst.fromTableName())
                 .to(configFirst.toSchemaName(), configFirst.toTableName())
                 .columnToColumn(configFirst.columnToColumn())
                 .fetchWhereClause(fetchWhereClause)
-                .build();
-        configs.add(config);
-        StorageService.init(connectionProperty, configs, 50_000, TransferMode.UPSERT);
+                .build()));
+        if (isSuccessful)
+            StorageService.init(connectionProperty, configs2, 50_000, TransferMode.UPSERT);
+        else {
+            StorageService.init(connectionProperty, configs1, TransferMode.UPSERT);
+            StorageService.init(connectionProperty, configs2, 50_000, TransferMode.UPSERT);
+        }
+
 
         long sCnt, sId, sInt2, sInt4, sInt8, sSmallint, sBigint;
         double sNum, sFloat;
@@ -1057,6 +1061,8 @@ public class PostgresToPostgresTest {
             tPrimary = rs.getLong("primary");
         }
 
+        log.log(System.Logger.Level.INFO, "Finished test sumCountHashWithParallelLoad...");
+
         // Жесткая сверка результатов
         assertEquals(sCnt, tCnt, "COUNT не совпал!");
         assertEquals(sId, tId, "SUM(id) не совпал!");
@@ -1069,6 +1075,13 @@ public class PostgresToPostgresTest {
         assertEquals(sFloat, tFloat, 0.000001d, "SUM(float8) не совпал!");
         assertEquals(sPrimary, tPrimary, "Хеш строк Primary не совпал!");
 
+        /*
+        try (Connection connection = DriverManager.getConnection(getJdbcProperties(source).getProperty("url"), getJdbcProperties(source));
+             Statement statement = connection.createStatement()) {
+            statement.executeUpdate("drop table " + chunkTable.getSchemaName() + "." + chunkTable.getTableName());
+            statement.executeUpdate("drop table " + outboxTable.getSchemaName() + "." + outboxTable.getTableName());
+        } catch (SQLException e) {}
+*/
     }
 
     @Test
@@ -1212,7 +1225,6 @@ public class PostgresToPostgresTest {
             throw new RuntimeException(e);
         }
 
-//        Thread.sleep(900_000);
         TestResult result2 = getResultCount(
                 "./postgresql/postgresql/yaml/pg2pg.yaml",
                 "postgresql/postgresql/json/notNullFailure.json",

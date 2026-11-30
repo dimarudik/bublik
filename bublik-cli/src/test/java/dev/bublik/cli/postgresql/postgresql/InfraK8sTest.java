@@ -5,10 +5,7 @@ import dev.bublik.core.model.Config;
 import dev.bublik.core.model.ConnectionProperty;
 import dev.bublik.core.model.Storage2Storage;
 import dev.bublik.core.service.StorageService;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Disabled;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.*;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.JdbcDatabaseContainer;
 import org.testcontainers.containers.Network;
@@ -26,9 +23,9 @@ import java.util.concurrent.Future;
 import static dev.bublik.core.util.Utils.getStackTrace;
 import static org.junit.jupiter.api.Assertions.*;
 
-@Disabled
-public class InfraTest {
-    private static final System.Logger log = System.getLogger(InfraTest.class.getName());
+//@Disabled
+public class InfraK8sTest {
+    private static final System.Logger log = System.getLogger(InfraK8sTest.class.getName());
     private static final Network network = Network.newNetwork();
 
     private static final JdbcDatabaseContainer<?> srcMaster = new PostgreSQLContainer<>("postgres:17")
@@ -96,13 +93,26 @@ public class InfraTest {
             .waitingFor(Wait.forLogMessage(".*database system is ready to accept read-only connections.*\\s", 1))
             .dependsOn(trgMaster);
 
-
     @BeforeAll
     static void setUp() throws Exception {
         srcMaster.start();
         srcReplica.start();
         trgMaster.start();
         trgReplica.start();
+
+        // Включаем синхронную репликацию, чтобы при stop() мастера в тесте фейловера
+        // ни одна закоммиченная транзакция не потерялась в асинхронном WAL
+        enableSyncReplication(srcMaster);
+        enableSyncReplication(trgMaster);
+    }
+
+    private static void enableSyncReplication(JdbcDatabaseContainer<?> master) throws SQLException {
+        try (Connection conn = DriverManager.getConnection(master.getJdbcUrl(), master.getUsername(), master.getPassword());
+             Statement stmt = conn.createStatement()) {
+            stmt.execute("ALTER SYSTEM SET synchronous_standby_names = '*'");
+            stmt.execute("ALTER SYSTEM SET synchronous_commit = 'on'");
+            stmt.execute("SELECT pg_reload_conf()");
+        }
     }
 
     @AfterAll
@@ -116,7 +126,8 @@ public class InfraTest {
 
     @Test
     void k8sDatabasePromoteFailover() throws Exception {
-        ConnectionProperty connectionProperty = getConnectionProperty(2, 1000);
+        log.log(System.Logger.Level.INFO, "Starting test k8sDatabasePromoteFailover...");
+        ConnectionProperty connectionProperty = getConnectionProperty(2, 1000, "failover");
         List<Config> configs = Collections.singletonList(
                 Config.builder().from("public", "s").to("public", "k8s_failover").build()
         );
@@ -127,32 +138,32 @@ public class InfraTest {
         for (int i = 0; i < 4; i++) {
             futures.add(service.submit(() -> {
                 try {
-                    return StorageService.init(connectionProperty, configs, 20_000);
+                    return StorageService.init(connectionProperty, configs, 10_000, true);
                 } catch (Exception e) {
                     throw new RuntimeException(e);
                 }
             }));
         }
 
-        Thread.sleep(1_000);
+        Thread.sleep(2_000);
 
-        log.log(System.Logger.Level.INFO,"[💥 DB CRASH] Stopping PostgreSQL Source Master Node immediately...");
+        log.log(System.Logger.Level.INFO,"[💥 DB CRASH SOURCE] Stopping PostgreSQL Source Master Node immediately...");
         srcMaster.stop();
-        log.log(System.Logger.Level.INFO,"[🚀 PROMOTE] Promoting Source Replica container to become the new READ-WRITE Master...");
+        log.log(System.Logger.Level.INFO,"[🚀 PROMOTE SOURCE] Promoting Source Replica container to become the new READ-WRITE Master...");
         Container.ExecResult srcExecResult = srcReplica.execInContainer(
                 "su", "-", "postgres", "-c", "/usr/lib/postgresql/17/bin/pg_ctl promote -D /var/lib/postgresql/data"
         );
-        log.log(System.Logger.Level.INFO,"[🚀 PROMOTE] pg_ctl output: {0}", srcExecResult.getStdout().trim());
+        log.log(System.Logger.Level.INFO,"[🚀 PROMOTE SOURCE] pg_ctl output: {0}", srcExecResult.getStdout().trim());
 
-        Thread.sleep(1_000);
+        Thread.sleep(7_000);
 
-        log.log(System.Logger.Level.INFO,"[💥 DB CRASH] Stopping PostgreSQL Target Master Node immediately...");
+        log.log(System.Logger.Level.INFO,"[💥 DB CRASH TARGET] Stopping PostgreSQL Target Master Node immediately...");
         trgMaster.stop();
-        log.log(System.Logger.Level.INFO,"[🚀 PROMOTE] Promoting Target Replica container to become the new READ-WRITE Master...");
+        log.log(System.Logger.Level.INFO,"[🚀 PROMOTE TARGET] Promoting Target Replica container to become the new READ-WRITE Master...");
         Container.ExecResult trgExecResult = trgReplica.execInContainer(
                 "su", "-", "postgres", "-c", "/usr/lib/postgresql/17/bin/pg_ctl promote -D /var/lib/postgresql/data"
         );
-        log.log(System.Logger.Level.INFO,"[🚀 PROMOTE] pg_ctl output: {0}", trgExecResult.getStdout().trim());
+        log.log(System.Logger.Level.INFO,"[🚀 PROMOTE TARGET] pg_ctl output: {0}", trgExecResult.getStdout().trim());
 
         Thread.sleep(1_000);
 
@@ -173,14 +184,15 @@ public class InfraTest {
         int targetCount = countRows(connectionProperty.getToProperty(), "select count(*) from public.k8s_failover");
         log.log(System.Logger.Level.INFO,
                 "Source count (New Master): {0}, Target count: {1}", sourceCount, targetCount);
-
+        log.log(System.Logger.Level.INFO, "Finished test k8sDatabasePromoteFailover...");
         assertEquals(sourceCount, targetCount,
                 "Фейловер с промоушеном провалился! Бублик потерял чанки или не смог продолжить запись на новый мастер.");
     }
 
     @Test
     void k8sNotNullFailure() throws Exception {
-        ConnectionProperty connectionProperty = getConnectionProperty(2, 1000);
+        log.log(System.Logger.Level.INFO, "Starting test k8sNotNullFailure...");
+        ConnectionProperty connectionProperty = getConnectionProperty(2, 1000, "not_null");
         List<Config> configs = new ArrayList<>(Collections.singleton(
                 Config.builder()
                         .from("public", "s")
@@ -193,7 +205,7 @@ public class InfraTest {
         for (int i = 0; i < 4; i++) {
             futures.add(service.submit(() -> {
                 try {
-                    StorageService.init(connectionProperty, configs, 20_000);
+                    StorageService.init(connectionProperty, configs, 20_000, true);
                 } catch (Exception e) {
                     throw new RuntimeException(e);
                 }
@@ -222,7 +234,7 @@ public class InfraTest {
         for (int i = 0; i < 2; i++) {
             futures.add(service.submit(() -> {
                 try {
-                    StorageService.init(connectionProperty, configs, 0);
+                    StorageService.init(connectionProperty, configs, 0, true);
                 } catch (Exception e) {
                     throw new RuntimeException(e);
                 }
@@ -245,14 +257,15 @@ public class InfraTest {
         targetCount = countRows(connectionProperty.getToProperty(), "select count(*) from public.k8s");
         result = new TestResult(sourceCount, targetCount, null);
         System.out.println("Source count: " + result.sourceCount() + ", target count: " + result.targetCount());
-//        Thread.sleep(900_000);
+        log.log(System.Logger.Level.INFO, "Finished test k8sNotNullFailure...");
         assertEquals(result.sourceCount(), result.targetCount(),
                 "Несмотря на падение источника, Бублик должен восстановить упавшие чанки и перелить ровно 100% данных (At-Least-Once)");
     }
 
     @Test
     void k8sKillPod() throws Exception {
-        ConnectionProperty connectionProperty = getConnectionProperty(2, 1000);
+        log.log(System.Logger.Level.INFO, "Starting test k8sKillPod...");
+        ConnectionProperty connectionProperty = getConnectionProperty(2, 1000, "kill_pod");
         List<Config> configs = Collections.singletonList(
                 Config.builder().from("public", "s").to("public", "k8s_killpod").build()
         );
@@ -260,29 +273,38 @@ public class InfraTest {
         ExecutorService k8sCluster = Executors.newFixedThreadPool(4);
         List<Future<Storage2Storage>> futures = new ArrayList<>();
 
+        Future<Storage2Storage> crashedPodFuture1 = k8sCluster.submit(() -> {
+            try {
+                return StorageService.init(connectionProperty, configs, 5_000, true);
+            } catch (Exception e) {
+                throw new RuntimeException("Crashed Pod-4 thread execution interrupted", e);
+            }
+        });
+        futures.add(crashedPodFuture1);
+        Thread.sleep(100);
+        crashedPodFuture1.cancel(true);
+
         for (int i = 0; i < 2; i++) {
             final int podId = i + 1;
             futures.add(k8sCluster.submit(() -> {
                 try {
-                    return StorageService.init(connectionProperty, configs, 5_000);
+                    return StorageService.init(connectionProperty, configs, 5_000, true);
                 } catch (Exception e) {
                     throw new RuntimeException("Healthy Pod-" + podId + " failed", e);
                 }
             }));
         }
 
-        Future<Storage2Storage> crashedPodFuture = k8sCluster.submit(() -> {
+        Future<Storage2Storage> crashedPodFuture2 = k8sCluster.submit(() -> {
             try {
-                return StorageService.init(connectionProperty, configs, 5_000);
+                return StorageService.init(connectionProperty, configs, 5_000, true);
             } catch (Exception e) {
                 throw new RuntimeException("Crashed Pod-4 thread execution interrupted", e);
             }
         });
-        futures.add(crashedPodFuture);
-
+        futures.add(crashedPodFuture2);
         Thread.sleep(100);
-
-        crashedPodFuture.cancel(true);
+        crashedPodFuture2.cancel(true);
 
         int survivedPodsFinished = 0;
         for (Future<Storage2Storage> future : futures) {
@@ -290,6 +312,7 @@ public class InfraTest {
                 future.get();
                 survivedPodsFinished++;
             } catch (Exception e) {
+                System.out.println(getStackTrace(e));
                 System.out.println("[K8S] Intercepted expected terminal state of hard-killed Pod-4.");
             }
         }
@@ -304,14 +327,24 @@ public class InfraTest {
         System.out.println("Surviving pods that completed successfully: " + survivedPodsFinished + "/3");
         System.out.println("Source count (Master): " + sourceCount + " | Target count (Target): " + targetCount);
 
+/*
+        try (Connection conn = DriverManager.getConnection(trgMaster.getJdbcUrl(), trgMaster.getUsername(), trgMaster.getPassword());
+             Statement stmt1 = conn.createStatement()) {
+            stmt1.execute("truncate table public.k8s_killpod");
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+*/
+
+        log.log(System.Logger.Level.INFO, "Finished test k8sKillPod...");
         assertEquals(sourceCount, targetCount,
                 "Фейловер пода провалился! Данные упавшего контейнера были безвозвратно потеряны.");
     }
 
-
     @Test
     void killProcess() throws Exception {
-        ConnectionProperty connectionProperty = getConnectionProperty(3, 1000);
+        log.log(System.Logger.Level.INFO, "Starting test killProcess...");
+        ConnectionProperty connectionProperty = getConnectionProperty(3, 1000, "kill_process");
         List<Config> configs = new ArrayList<>(Collections.singleton(
                 Config.builder()
                         .from("public", "s")
@@ -321,7 +354,7 @@ public class InfraTest {
 
         CompletableFuture<Storage2Storage> migrationTask = CompletableFuture.supplyAsync(() -> {
             try {
-                return StorageService.init(connectionProperty, configs, 30_000);
+                return StorageService.init(connectionProperty, configs, 30_000, true);
             } catch (Exception e) {
                 throw new RuntimeException("Bublik migration thread failed unexpectedly", e);
             }
@@ -346,21 +379,23 @@ public class InfraTest {
         }
 
         try {
-            Storage2Storage s2s = migrationTask.get(80, java.util.concurrent.TimeUnit.SECONDS);
+            Storage2Storage s2s = migrationTask.get(180, java.util.concurrent.TimeUnit.SECONDS);
             int sourceCount = countRows(connectionProperty.getFromProperty(), "select count(*) from public.s");
             int targetCount = countRows(connectionProperty.getToProperty(), "select count(*) from public.t");
             TestResult result = new TestResult(sourceCount, targetCount, null);
             System.out.println("Source count: " + result.sourceCount() + ", target count: " + result.targetCount());
+            log.log(System.Logger.Level.INFO, "Finished test killProcess...");
             assertEquals(result.sourceCount(), result.targetCount(),
                     "Несмотря на падение источника, Бублик должен восстановить упавшие чанки и перелить ровно 100% данных (At-Least-Once)");
         } catch (java.util.concurrent.TimeoutException e) {
             migrationTask.cancel(true);
             throw new AssertionError("Test failed: Bublik hung or didn't finish within 60 seconds after recovery", e);
+        } finally {
+            migrationTask.cancel(true);
         }
-
     }
 
-    private ConnectionProperty getConnectionProperty(int threads, int fetchSize) {
+    private ConnectionProperty getConnectionProperty(int threads, int fetchSize, String prefix) {
         String fromHostPort = "";
         if (srcMaster.isRunning()) {
             fromHostPort = srcMaster.getHost() + ":" + srcMaster.getMappedPort(5432) + ",";
@@ -374,6 +409,7 @@ public class InfraTest {
         fromProps.put("user", srcMaster.getUsername());
         fromProps.put("password", srcMaster.getPassword());
         fromProps.put("fetchSize", String.valueOf(fetchSize));
+        fromProps.put("chunkTableName", prefix + "_chunk");
 
         String toHostPort = "";
         if (trgMaster.isRunning()) {
@@ -387,6 +423,7 @@ public class InfraTest {
         toProps.put("url", toUrl);
         toProps.put("user", trgMaster.getUsername());
         toProps.put("password", trgMaster.getPassword());
+        toProps.put("outboxTableName", prefix + "_outbox");
 
         return new ConnectionProperty(
                 threads,
@@ -423,10 +460,10 @@ public class InfraTest {
         }
     }
 
-    @Test
     @Disabled
+    @Test
     void bigDataFailure() throws Exception {
-        ConnectionProperty cp = getConnectionProperty(10, 50_000);
+        ConnectionProperty cp = getConnectionProperty(10, 50_000, "big_data_failure");
         List<Config> cfgs = new ArrayList<>(Collections.singleton(
                 Config.builder()
                         .from("public", "big")

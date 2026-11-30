@@ -49,19 +49,22 @@ public interface StorageService {
     int getFetchSize();
     Table getDefaultSourceOutboxTable();
     Table getDefaultTargetOutboxTable();
-    boolean tryDistributedLock(long lockId) throws SQLException;
-    void releaseDistributedLock(long lockId) throws SQLException;
+    Connection tryDistributedLock(long lockId) throws SQLException;
+    Connection acquireDistributedLock(long lockId) throws SQLException;
+    void releaseDistributedLock(Connection connection, long lockId) throws SQLException;
+    void waitForTablesToExist(Storage targetStorage, List<Config> configs) throws SQLException;
     void getAnchorPoint() throws SQLException;
     void holdInstanceSignalLock() throws SQLException;
     void getSnapshot() throws SQLException;
     void printChunkStatus();
     void printFinalizeInfo(TransferMode mode);
-    void resetProcessedChunks(Storage targetStorage) throws SQLException;
 
     static Storage getStorage(Properties properties,
                               ConnectionProperty connectionProperty,
                               Table outboxTable,
-                              boolean isSource) {
+                              boolean clusterMode,
+                              boolean isSource,
+                              TransferMode transferMode) {
 
         ServiceLoader<StorageFactory> loader = ServiceLoader.load(StorageFactory.class);
         int pluginCount = 0;
@@ -72,7 +75,7 @@ public interface StorageService {
                     log.log(System.Logger.Level.INFO, "Detected Plugin: {0} | Version: {1}",
                             factory.getClass().getSimpleName().replace("StorageFactory", ""),
                             factory.getVersion());
-                    return factory.create(properties, connectionProperty, outboxTable, isSource);
+                    return factory.create(properties, connectionProperty, outboxTable, clusterMode, isSource, transferMode);
                 } catch (SQLException e) {
                     throw new RuntimeException("Error while creating storage via factory: " + factory.getClass().getName(), e);
                 }
@@ -90,8 +93,16 @@ public interface StorageService {
         return init(property, configs, rows, (Table) null);
     }
 
+    static Storage2Storage init(ConnectionProperty property, List<Config> configs, int rows, boolean clusterMode) throws SQLException, IOException {
+        return init(property, configs, rows, (Table) null, clusterMode);
+    }
+
     static Storage2Storage init(ConnectionProperty property, List<Config> configs, int rows, Table chunkTable) throws SQLException, IOException {
         return init(property, configs, rows, chunkTable, null);
+    }
+
+    static Storage2Storage init(ConnectionProperty property, List<Config> configs, int rows, Table chunkTable, boolean clusterMode) throws SQLException, IOException {
+        return init(property, configs, rows, chunkTable, null, clusterMode);
     }
 
     static Storage2Storage init(ConnectionProperty property, List<Config> configs, TransferMode mode) throws SQLException, IOException {
@@ -102,14 +113,26 @@ public interface StorageService {
         return init(property, configs, rows, null, null, mode);
     }
 
+    static Storage2Storage init(ConnectionProperty property, List<Config> configs, int rows, TransferMode mode, boolean clusterMode) throws SQLException, IOException {
+        return init(property, configs, rows, null, null, mode, clusterMode);
+    }
+
     static Storage2Storage init(ConnectionProperty property, List<Config> configs, int rows, Table chunkTable, Table outboxTable) throws SQLException, IOException {
-        return init(property, configs, rows, chunkTable, outboxTable, TransferMode.COPY);
+        return init(property, configs, rows, chunkTable, outboxTable, TransferMode.COPY, false);
     }
 
     static Storage2Storage init(ConnectionProperty property, List<Config> configs, int rows, Table chunkTable, Table outboxTable, TransferMode mode) throws SQLException, IOException {
-        printBublikHeader(property, rows, mode);
-        try (Storage sourceStorage = getStorage(property.getFromProperty(), property, chunkTable, true);
-             Storage targetStorage = getStorage(property.getToProperty(), property, outboxTable, false)) {
+        return init(property, configs, rows, chunkTable, outboxTable, mode, false);
+    }
+
+    static Storage2Storage init(ConnectionProperty property, List<Config> configs, int rows, Table chunkTable, Table outboxTable, boolean clusterMode) throws SQLException, IOException {
+        return init(property, configs, rows, chunkTable, outboxTable, TransferMode.COPY, clusterMode);
+    }
+
+    static Storage2Storage init(ConnectionProperty property, List<Config> configs, int rows, Table chunkTable, Table outboxTable, TransferMode mode, boolean clusterMode) throws SQLException, IOException {
+        printBublikHeader(property, rows, mode, clusterMode);
+        try (Storage sourceStorage = getStorage(property.getFromProperty(), property, chunkTable, clusterMode, true, mode);
+             Storage targetStorage = getStorage(property.getToProperty(), property, outboxTable,  clusterMode, false, mode)) {
             assert sourceStorage != null;
             sourceStorage.start(targetStorage, configs, rows, mode);
             return new Storage2Storage(sourceStorage, targetStorage);
@@ -120,7 +143,7 @@ public interface StorageService {
         }
     }
 
-    static void printBublikHeader(ConnectionProperty property, int rows, TransferMode mode) throws IOException {
+    static void printBublikHeader(ConnectionProperty property, int rows, TransferMode mode, boolean clusterMode) throws IOException {
         log.log(System.Logger.Level.INFO, "Bublik starting...");
         String isolationLevel = property.getFromProperties().get("snapshotIsolationEnabled");
         boolean isSnapshotEnabled = Boolean.parseBoolean(isolationLevel);

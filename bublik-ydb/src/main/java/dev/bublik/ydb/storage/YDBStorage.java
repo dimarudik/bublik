@@ -22,8 +22,10 @@ public class YDBStorage extends JDBCStorage {
 
     public YDBStorage(Properties properties,
                       ConnectionProperty connectionProperty,
-                      Table outboxTable) throws SQLException {
-        super(properties, connectionProperty, outboxTable);
+                      Table outboxTable,
+                      boolean clusterMode,
+                      TransferMode transferMode) throws SQLException {
+        super(properties, connectionProperty, outboxTable, clusterMode, transferMode);
     }
 
     private YDBStorage(Builder builder) {
@@ -74,7 +76,7 @@ public class YDBStorage extends JDBCStorage {
     }
 
     @Override
-    public void createChunkTable() throws SQLException {
+    public void createChunkTable(List<Config> configs, int rows) throws SQLException {
 
     }
 
@@ -476,15 +478,6 @@ public class YDBStorage extends JDBCStorage {
     @Override
     public void insertProcessedChunkInfo(Chunk<?, ?, ?, ?> chunk) {
         try {
-/*
-            String[] t = tableName.split("\\.");
-            String tName;
-            if (t.length == 1) {
-                tName = t[0];
-            } else {
-                tName = t[1];
-            }
-*/
             Connection connection = (Connection) chunk.getTargetSession();
             PreparedStatement ps = connection.prepareStatement(DML_INSERT_OUTBOX_TABLE.replace(
                     "$tableName", getOutboxTable().tableToString()));
@@ -496,39 +489,5 @@ public class YDBStorage extends JDBCStorage {
         } catch (SQLException e) {
             throw new RuntimeException(e);
         }
-    }
-
-/*
-    @Override
-    public void insertProcessedChunkInfo(Connection connection, int chunkId, int rows, String taskName, String tableName) throws SQLException {
-        String[] t = tableName.split("\\.");
-        String tName;
-        if (t.length == 1) {
-            tName = t[0];
-        } else {
-            tName = t[1];
-        }
-        PreparedStatement chunkInsert = connection.prepareStatement(DML_INSERT_OUTBOX_TABLE.replace("$tableName", tName));
-        chunkInsert.setLong(1, chunkId);
-        chunkInsert.setString(2, taskName);
-        chunkInsert.setLong(3, rows);
-        long r = chunkInsert.executeUpdate();
-        chunkInsert.close();
-    }
-*/
-
-    @Override
-    public boolean isMigrationFullyFinished() {
-        return true;
-    }
-
-    @Override
-    public boolean tryDistributedLock(long lockId) throws SQLException {
-        return true;
-    }
-
-    @Override
-    public void releaseDistributedLock(long lockId) throws SQLException {
-
     }
 }

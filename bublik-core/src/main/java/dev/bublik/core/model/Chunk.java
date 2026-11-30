@@ -192,9 +192,10 @@ public abstract class Chunk<K, T, S extends AutoCloseable, R> implements ChunkSe
         String toTableName = t2t.targetTable() == null ? "" : " -> " + t2t.targetTable().getTableName();
         return  t2t.sourceTable().getTableName() +
                 toTableName +
-                " of " + copied +
-                " rows (start:" + getStart() +
-                ", end:" + getEnd() +
-                ") chunk_id:" + getId();
+                " " + copied +
+                " rows " +
+                getId() + ":[" + getStart() + ", " + getEnd() + "] " +
+                getSourceStorage().getInstanceUuid();
+//                (getSourceStorage().isClusterMode() ? getSourceStorage().getInstanceUuid() : "");
     }
 }

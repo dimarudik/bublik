@@ -16,6 +16,7 @@ import dev.bublik.cassandra.service.CSTableService;
 import dev.bublik.cassandra.storage.cassandraaddons.MM3;
 import dev.bublik.core.constants.ChunkStatus;
 import dev.bublik.core.constants.PGKeywords;
+import dev.bublik.core.constants.TransferMode;
 import dev.bublik.core.model.*;
 import dev.bublik.core.service.Source;
 import dev.bublik.core.storage.Storage;
@@ -39,8 +40,10 @@ abstract class CSStorage extends Storage implements Source {
 
     protected CSStorage(Properties properties,
                         ConnectionProperty connectionProperty,
-                        Table outboxTable) {
-        super(properties, connectionProperty, outboxTable);
+                        Table outboxTable,
+                        boolean clusterMode,
+                        TransferMode transferMode) {
+        super(properties, connectionProperty, outboxTable, clusterMode, transferMode);
         this.batchSize = getBatchSize(connectionProperty);
         this.threadCount = connectionProperty.getThreadCount();
 //        this.csPool = new CSPool(getStorageClass().getProperties(), connectionProperty.getThreadCount());
@@ -294,7 +297,7 @@ abstract class CSStorage extends Storage implements Source {
     }
 
     @Override
-    public void createChunkTable() {
+    public void createChunkTable(List<Config> configs, int rows) {
         CqlSession cqlSession = csPool.getCqlSession();
         cqlSession.execute(DDL_CREATE_CHUNK_TABLE.replace("$tableName", getOutboxTable().tableToString()));
     }
@@ -598,21 +601,6 @@ abstract class CSStorage extends Storage implements Source {
 
     @Override
     public void preChecks(List<Config> configs) throws SQLException {
-
-    }
-
-    @Override
-    public boolean isMigrationFullyFinished() {
-        return true;
-    }
-
-    @Override
-    public boolean tryDistributedLock(long lockId) throws SQLException {
-        return true;
-    }
-
-    @Override
-    public void releaseDistributedLock(long lockId) throws SQLException {
 
     }
 }

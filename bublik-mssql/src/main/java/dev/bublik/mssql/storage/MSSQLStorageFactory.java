@@ -1,5 +1,6 @@
 package dev.bublik.mssql.storage;
 
+import dev.bublik.core.constants.TransferMode;
 import dev.bublik.core.model.ConnectionProperty;
 import dev.bublik.core.model.Table;
 import dev.bublik.core.service.StorageFactory;
@@ -16,7 +17,12 @@ public class MSSQLStorageFactory implements StorageFactory {
     }
 
     @Override
-    public Storage create(Properties properties, ConnectionProperty connectionProperty, Table table, boolean isSource) throws SQLException {
-        return new MSSQLStorage(properties, connectionProperty, table);
+    public Storage create(Properties properties,
+                          ConnectionProperty connectionProperty,
+                          Table table,
+                          boolean clusterMode,
+                          boolean isSource,
+                          TransferMode transferMode) throws SQLException {
+        return new MSSQLStorage(properties, connectionProperty, table, clusterMode, transferMode);
     }
 }
