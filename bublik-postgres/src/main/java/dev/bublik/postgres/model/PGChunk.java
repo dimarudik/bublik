@@ -23,6 +23,9 @@ public class PGChunk<K extends Long, T extends Long, S extends Connection, R ext
     public PGChunk<K, T, S, R> interStageSaveChunkStatus(ChunkStatus newStatus, boolean sync, Integer errNum,
                                                          String errMsg, String chunkTableName) throws SQLException {
         Connection connection = getSourceSession();
+        if (connection == null) {
+            throw new SQLException("Connection is null for chunk: " + getId());
+        }
         if (newStatus != null) {
             PreparedStatement updateStatus;
             if (errMsg == null) {
