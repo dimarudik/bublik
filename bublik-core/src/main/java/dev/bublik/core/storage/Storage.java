@@ -246,9 +246,7 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
 
                             try {
                                 chunk.interStageSaveChunkStatus(PROCESSED, false, null, null, getOutboxTable().tableToString());
-                            } catch (SQLException ex) {
-                                //
-                            }
+                            } catch (SQLException ignored) {}
 
                             if (this instanceof JDBCStorage) {
                                 try { chunk.getSourceSession().close(); } catch (SQLException ignored) {}
