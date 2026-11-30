@@ -63,7 +63,8 @@ public interface StorageService {
                               ConnectionProperty connectionProperty,
                               Table outboxTable,
                               boolean clusterMode,
-                              boolean isSource) {
+                              boolean isSource,
+                              TransferMode transferMode) {
 
         ServiceLoader<StorageFactory> loader = ServiceLoader.load(StorageFactory.class);
         int pluginCount = 0;
@@ -74,7 +75,7 @@ public interface StorageService {
                     log.log(System.Logger.Level.INFO, "Detected Plugin: {0} | Version: {1}",
                             factory.getClass().getSimpleName().replace("StorageFactory", ""),
                             factory.getVersion());
-                    return factory.create(properties, connectionProperty, outboxTable, clusterMode, isSource);
+                    return factory.create(properties, connectionProperty, outboxTable, clusterMode, isSource, transferMode);
                 } catch (SQLException e) {
                     throw new RuntimeException("Error while creating storage via factory: " + factory.getClass().getName(), e);
                 }
@@ -130,8 +131,8 @@ public interface StorageService {
 
     static Storage2Storage init(ConnectionProperty property, List<Config> configs, int rows, Table chunkTable, Table outboxTable, TransferMode mode, boolean clusterMode) throws SQLException, IOException {
         printBublikHeader(property, rows, mode, clusterMode);
-        try (Storage sourceStorage = getStorage(property.getFromProperty(), property, chunkTable, clusterMode, true);
-             Storage targetStorage = getStorage(property.getToProperty(), property, outboxTable,  clusterMode, false)) {
+        try (Storage sourceStorage = getStorage(property.getFromProperty(), property, chunkTable, clusterMode, true, mode);
+             Storage targetStorage = getStorage(property.getToProperty(), property, outboxTable,  clusterMode, false, mode)) {
             assert sourceStorage != null;
             sourceStorage.start(targetStorage, configs, rows, mode);
             return new Storage2Storage(sourceStorage, targetStorage);

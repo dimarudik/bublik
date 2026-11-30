@@ -1,5 +1,6 @@
 package dev.bublik.postgres.storage;
 
+import dev.bublik.core.constants.TransferMode;
 import dev.bublik.core.model.ConnectionProperty;
 import dev.bublik.core.model.Table;
 import dev.bublik.core.service.StorageFactory;
@@ -21,7 +22,8 @@ public class PostgresStorageFactory implements StorageFactory {
                           ConnectionProperty connectionProperty,
                           Table table,
                           boolean clusterMode,
-                          boolean isSource) throws SQLException {
+                          boolean isSource,
+                          TransferMode transferMode) throws SQLException {
         if (table == null) {
             String schemaName;
             String tableName;
@@ -32,8 +34,8 @@ public class PostgresStorageFactory implements StorageFactory {
                 schemaName = properties.getProperty("outboxSchemaName") == null ? "public" : properties.getProperty("outboxSchemaName");
                 tableName = properties.getProperty("outboxTableName") == null ? "bublik_outbox" : properties.getProperty("outboxTableName");
             }
-            return new PostgresStorage(properties, connectionProperty, PostgresStorage.getDefaultTableName(schemaName, tableName), clusterMode);
+            return new PostgresStorage(properties, connectionProperty, PostgresStorage.getDefaultTableName(schemaName, tableName), clusterMode, transferMode);
         }
-        return new PostgresStorage(properties, connectionProperty, table, clusterMode);
+        return new PostgresStorage(properties, connectionProperty, table, clusterMode, transferMode);
     }
 }

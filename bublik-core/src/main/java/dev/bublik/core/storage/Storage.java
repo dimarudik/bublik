@@ -13,17 +13,18 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.*;
 
-import static dev.bublik.core.constants.ChunkStatus.PROCESSED;
-import static dev.bublik.core.constants.ChunkStatus.PROCESSED_WITH_ERROR;
+import static dev.bublik.core.constants.ChunkStatus.*;
 import static dev.bublik.core.constants.TransferMode.COPY;
 import static dev.bublik.core.constants.TransferMode.UPSERT;
 import static dev.bublik.core.util.Utils.getStackTrace;
 
 public abstract class Storage implements StorageService, Wrapper, AutoCloseable, Source, Target {
     private static final System.Logger log = System.getLogger(Storage.class.getName());
-    private final String instanceUuid = java.util.UUID.randomUUID().toString();
+//    private final String instanceUuid = java.util.UUID.randomUUID().toString();
+    private final String instanceUuid;
     private final Properties properties;
     protected final boolean clusterMode;
+    protected final TransferMode transferMode;
 
     protected int threadCount;
     private final ConnectionProperty connectionProperty;
@@ -35,14 +36,24 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
     private boolean isSuccessful;
 
     protected Storage(Properties properties, ConnectionProperty connectionProperty, boolean clusterMode) {
-        this(properties, connectionProperty, null, clusterMode);
+        this(properties, connectionProperty, null, clusterMode, null);
     }
 
-    protected Storage(Properties properties, ConnectionProperty connectionProperty, Table outboxTable, boolean clusterMode) {
+    protected Storage(Properties properties, ConnectionProperty connectionProperty, boolean clusterMode, TransferMode transferMode) {
+        this(properties, connectionProperty, null, clusterMode, transferMode);
+    }
+
+    protected Storage(Properties properties,
+                      ConnectionProperty connectionProperty,
+                      Table outboxTable,
+                      boolean clusterMode,
+                      TransferMode transferMode) {
         this.properties = properties;
         this.connectionProperty = connectionProperty;
         this.outboxTable = outboxTable;
         this.clusterMode = clusterMode;
+        this.transferMode = transferMode;
+        this.instanceUuid = clusterMode ? java.util.UUID.randomUUID().toString() : "";
         this.ignorePrimaryKeyFailures = Boolean.parseBoolean(
                 connectionProperty.getToProperty().getProperty("ignorePrimaryKeyFailures", "false"));
     }
@@ -52,9 +63,11 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
         this.connectionProperty = null;
         this.tables = null;
         this.clusterMode = builder.clusterMode;
+        this.instanceUuid = this.clusterMode ? java.util.UUID.randomUUID().toString() : "";
         this.threadCount = builder.threadCount;
         this.outboxTable = builder.outboxTable;
         this.ignorePrimaryKeyFailures = builder.ignorePrimaryKeyFailures;
+        this.transferMode = builder.transferMode;
     }
 
     // Curiously Recurring Template Pattern (CRTP)
@@ -63,6 +76,7 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
         private Table outboxTable;
         private boolean ignorePrimaryKeyFailures;
         private boolean clusterMode;
+        private TransferMode transferMode;
 
         protected abstract B self();
 
@@ -85,6 +99,11 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
 
         public B clusterMode(boolean clusterMode) {
             this.clusterMode = clusterMode;
+            return self();
+        }
+
+        public B transferMode(TransferMode transferMode) {
+            this.transferMode = transferMode;
             return self();
         }
 
@@ -142,48 +161,17 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
             }
         }
 
-/*
-        if (rows > 0) {
-            if (!clusterMode) {
-                preChecks(configs);
-                createChunkTable();
-                fulfillChunks(configs, false, rows);
-                if (targetStorage instanceof JDBCStorage) {
-                    targetStorage.createGlobalOutbox();
-                }
-            } else {
-                long lockId = Math.abs((long) (configs.getFirst().fromTaskName() + getOutboxTable().getTableName()).hashCode());
-                Connection lockConnection = tryDistributedLock(lockId);
-                if (lockConnection != null) {
-                    try {
-                        log.log(System.Logger.Level.INFO,
-                                "Winner is {0}. Starting initialization...", getPodName());
-                        preChecks(configs);
-                        createChunkTable();
-                        fulfillChunks(configs, false, rows);
-                        if (targetStorage instanceof JDBCStorage) {
-                            targetStorage.createGlobalOutbox();
-                        }
-                    } finally {
-                        releaseDistributedLock(lockConnection, lockId);
-                    }
-                } else {
-                    waitForTablesToExist(targetStorage, configs);
-                }
-            }
-        }
-*/
-
         log.log(System.Logger.Level.INFO, "SOURCE version: {0}", getStorageVersion());
         log.log(System.Logger.Level.INFO, "TARGET version: {0}", targetStorage.getStorageVersion());
         int errorCounter = 0;
+        int transientBatchErrors = 0;
         log.log(System.Logger.Level.INFO, "THREADS: {0}", threadCount);
         log.log(System.Logger.Level.INFO, "FETCH_SIZE: {0}", getFetchSize());
 
         Throwable lastSubmittedException = null;
         List<TableMigrationContext> migrationContexts = getTableMigrationContexts(configs, targetStorage);
 
-        holdInstanceSignalLock();
+//        holdInstanceSignalLock();
         getSnapshot();
 
         int limitChunkRetries = 0;
@@ -246,10 +234,13 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
                         }
 
                         // Обрабатываем ошибку, если чанк уже перелит
+                        String cleanOutboxName = targetStorage.getOutboxTable().getTableName().replace("\"", "").toLowerCase();
+                        String outboxPkConstraint = "\"" + cleanOutboxName + "_pkey\"";
                         if (rootCause instanceof SQLException sqlEx
                                 && "23505".equals(sqlEx.getSQLState())
                                 && sqlEx.getMessage() != null
-                                && sqlEx.getMessage().contains("Chunk has already been copied")) {
+                                && (sqlEx.getMessage().contains("Chunk has already been copied")
+                                    || sqlEx.getMessage().toLowerCase().contains(outboxPkConstraint))) {
                             log.log(System.Logger.Level.WARNING,
                                     "The chunk has already been copied. Chunk ID: {0}", chunk.getId());
 
@@ -269,6 +260,22 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
                             return chunk;
                         }
 
+                        // Обрабатываем транзиентный сбой БД (падение мастера / промоушен реплики)
+                        if (isTransientDatabaseError(rootCause)) {
+                            try {
+                                // Если упал target, а source жив — мгновенно возвращаем чанк в очередь UNASSIGNED.
+                                // Если упал сам source — запрос упадёт в catch, и чанк заберётся через heartbeat после промоушена.
+                                chunk.interStageSaveChunkStatus(UNASSIGNED, false, null, null, getOutboxTable().tableToString());
+                            } catch (SQLException ignored) {}
+                            if (this instanceof JDBCStorage) {
+                                try { chunk.getSourceSession().close(); } catch (SQLException ignored) {}
+                            }
+                            if (targetStorage instanceof JDBCStorage) {
+                                try { chunk.getTargetSession().close(); } catch (SQLException ignored) {}
+                            }
+                            throw new RuntimeException("Transient DB error on ChunkId = " + chunk.getId(), e);
+                        }
+
                         // Подавляем ошибку для первичных ключей, если ignorePrimaryKeyFailures = true
                         if (rootCause instanceof SQLException sqlEx
                                 && "23505".equals(sqlEx.getSQLState())
@@ -282,7 +289,6 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
                             try {
                                 chunk.interStageSaveChunkStatus(PROCESSED_WITH_ERROR, false, null,
                                         getStackTrace(e), getOutboxTable().tableToString());
-//                                chunk.interStageSaveChunkStatus(PROCESSED_WITH_ERROR, false, null, null, getOutboxTable().tableToString());
                             } catch (SQLException ex) {
                                 log.log(System.Logger.Level.ERROR, "Error while saving chunk status: {0}", PROCESSED_WITH_ERROR);
                             }
@@ -297,9 +303,16 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
                             return chunk;
                         }
 
-                        log.log(System.Logger.Level.ERROR, "ChunkId = {0} {1}.{2} failed", chunk.getId(),
-                                chunk.getT2t().sourceTable().getSchemaName(),
-                                chunk.getT2t().sourceTable().getTableName(), e);
+                        if (rootCause instanceof SQLException sqlEx) {
+                            log.log(System.Logger.Level.ERROR, "ChunkId = {0} {1}.{2} failed SQLState: {3}", chunk.getId(),
+                                    chunk.getT2t().sourceTable().getSchemaName(),
+                                    chunk.getT2t().sourceTable().getTableName(),
+                                    sqlEx.getSQLState(), e);
+                        } else {
+                            log.log(System.Logger.Level.ERROR, "ChunkId = {0} {1}.{2} ", chunk.getId(),
+                                    chunk.getT2t().sourceTable().getSchemaName(),
+                                    chunk.getT2t().sourceTable().getTableName(), e);
+                        }
                         try {
                             chunk.interStageSaveChunkStatus(PROCESSED_WITH_ERROR, false, null,
                                     getStackTrace(e), getOutboxTable().tableToString());
@@ -334,17 +347,23 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
                 });
             }
 
-            boolean hasBatchErrors = false;
+            boolean hasFatalErrors = false;
+            boolean hasTransientErrors = false;
             try {
                 List<Future<Chunk<?, ?, ?, ?>>> futures = batchService.invokeAll(tasks);
 
-                for (Future<Chunk<?,?,?,?>> future : futures) {
+                for (Future<Chunk<?, ?, ?, ?>> future : futures) {
                     try {
-                        Chunk chunk = future.get();
+                        Chunk<?, ?, ?, ?> chunk = future.get();
                     } catch (Exception e) {
-                        hasBatchErrors = true;
-                        lastSubmittedException = (e.getCause() != null) ? e.getCause() : e;
-                        errorCounter++;
+                        Throwable cause = (e.getCause() != null) ? e.getCause() : e;
+                        lastSubmittedException = cause;
+                        if (isTransientDatabaseError(cause)) {
+                            hasTransientErrors = true;
+                        } else {
+                            hasFatalErrors = true;
+                            errorCounter++;
+                        }
                     }
                 }
             } catch (InterruptedException e) {
@@ -364,20 +383,40 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
                 }
             }
 
-            if (hasBatchErrors) {
+            if (hasFatalErrors) {
                 if (errorCounter > (threadCount * 2)) {
                     log.log(System.Logger.Level.ERROR,
                             "Critical error threshold reached ({0}/{1}). Finishing pipeline...",
-                            errorCounter, threadCount * 2);
+                            errorCounter, threadCount * 2, lastSubmittedException);
                     setSuccessful(false);
                     throw new RuntimeException("Unrecoverable error in migration pipeline", lastSubmittedException);
                 } else {
                     log.log(System.Logger.Level.WARNING,
-                            "Batch execution had errors. Total accumulated errors: {0}. Proceeding to next batch...", errorCounter);
+                            "Batch execution had fatal errors. Total accumulated errors: {0}. Proceeding to next batch... {1}",
+                            errorCounter, getInstanceUuid());
+                }
+            } else if (hasTransientErrors) {
+                transientBatchErrors++;
+                if (transientBatchErrors > 20) {
+                    log.log(System.Logger.Level.ERROR,
+                            "Database failover timeout exceeded after {0} batch retries {1}.",
+                            transientBatchErrors, getInstanceUuid());
+                    setSuccessful(false);
+                    throw new RuntimeException("Unrecoverable database connection loss", lastSubmittedException);
+                }
+                log.log(System.Logger.Level.WARNING,
+                        "Transient DB failover error in batch (attempt {0}/20). Waiting 1.5s ...", transientBatchErrors);
+                try {
+                    Thread.sleep(1_500);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new RuntimeException(ie);
                 }
             } else {
                 errorCounter = 0;
+                transientBatchErrors = 0;
             }
+
             tasks.clear();
             chunks.clear();
             printMemInfo();
@@ -396,32 +435,36 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
             }
         }
 
-/*
-        long cleanupLockId = Math.abs((long) (configs.getFirst().fromTaskName() + getOutboxTable().getTableName()).hashCode() + 999);
-        if (tryDistributedLock(cleanupLockId)) {
-            try {
-                if (isMigrationFullyFinished()) {
-                    log.log(System.Logger.Level.INFO,
-                            "Pod {0} confirmed cluster completion. Dropping metadata tables...", getPodName());
-                    dropChunkTable(configs);
-                    if (targetStorage instanceof JDBCStorage) {
-                        targetStorage.dropOutboxTable(false);
-                    }
-                    log.log(System.Logger.Level.INFO, "Infrastructure cleanup finished successfully.");
-                    setSuccessful(true);
-                    printFinalizeInfo(mode);
-                } else if (ignorePrimaryKeyFailures && isMigrationFinished()) {
-                    setSuccessful(!hasFailures());
-                    printFinalizeInfo(mode);
-                } else {
-                    log.log(System.Logger.Level.WARNING,
-                            "Other pods are still processing chunks. Pod {0} skips table deletion.", getPodName());
+    }
+
+    private boolean isTransientDatabaseError(Throwable throwable) {
+        Throwable current = throwable;
+        while (current != null) {
+            if (current instanceof SQLException sqlEx) {
+                String state = sqlEx.getSQLState();
+                if (state != null && (state.startsWith("08")       // Connection Exception
+                        || "57P01".equals(state)                   // admin_shutdown
+                        || "57P02".equals(state)                   // crash_recovery
+                        || "57P03".equals(state)                   // cannot_connect_now (starting up)
+                        || "57P04".equals(state)                   // database_dropped / shutting down
+                        || "25006".equals(state)                   // read_only_sql_transaction (реплика ещё промоутится)
+                        || "40P01".equals(state))) {               // deadlock_detected при массовом угоне чанков
+                    return true;
                 }
-            } finally {
-                releaseDistributedLock(cleanupLockId);
+                String msg = sqlEx.getMessage();
+                if (msg != null && (msg.contains("Connection is closed")
+                        || msg.contains("Connection is not available")
+                        || msg.contains("terminating connection")
+                        || msg.contains("targetServerType: primary")
+                        || msg.contains("read-only transaction")
+                        || msg.contains("database system is starting up")
+                        || msg.contains("database system is shutting down"))) {
+                    return true;
+                }
             }
+            current = current.getCause();
         }
-*/
+        return false;
     }
 
     private void waitOrInitializeCluster(Storage targetStorage, List<Config> configs, int rows, long lockId) throws SQLException {
@@ -434,18 +477,27 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
             }
 
             // 2. Если инфраструктура еще не готова — пробуем стать лидером (или перехватить лидерство, если прошлый лидер упал!)
-            Connection lockConnection = tryDistributedLock(lockId);
-            if (lockConnection != null) {
-                try {
-                    // Повторная проверка (Double-Checked Locking) на случай, если лидер успел закоммитить прямо перед снятием лока
-                    if (!isInfrastructureReady(targetStorage, configs)) {
-                        log.log(System.Logger.Level.INFO, "Winner is {0}. Starting initialization...", getPodName());
-                        initInfrastructure(targetStorage, configs, rows);
+            try {
+                Connection lockConnection = tryDistributedLock(lockId);
+                if (lockConnection != null) {
+                    try {
+                        if (!isInfrastructureReady(targetStorage, configs)) {
+                            log.log(System.Logger.Level.INFO, "Winner is {0}. Starting initialization... {1}",
+                                    getInstanceUuid(), getPodName());
+                            initInfrastructure(targetStorage, configs, rows);
+                        }
+                        return;
+                    } finally {
+                        releaseDistributedLock(lockConnection, lockId);
                     }
-                    return;
-                } finally {
-                    releaseDistributedLock(lockConnection, lockId);
                 }
+            } catch (SQLException e) {
+                if (!isTransientDatabaseError(e)) {
+                    throw e; // Фатальную ошибку (например, нет прав или неверный SQL) пробрасываем сразу
+                }
+                log.log(System.Logger.Level.WARNING,
+                        "Transient DB error during cluster initialization (attempt {0}/120): {1}. Retrying...",
+                        attempts + 1, e.getMessage());
             }
 
             // 3. Лидер жив и работает — ждем 500 мс
@@ -631,6 +683,10 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
 
     public String getInstanceUuid() {
         return this.instanceUuid;
+    }
+
+    public boolean isClusterMode() {
+        return clusterMode;
     }
 
     public boolean isSuccessful() {

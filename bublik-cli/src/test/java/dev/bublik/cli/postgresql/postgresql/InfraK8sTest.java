@@ -24,8 +24,8 @@ import static dev.bublik.core.util.Utils.getStackTrace;
 import static org.junit.jupiter.api.Assertions.*;
 
 //@Disabled
-public class InfraTest {
-    private static final System.Logger log = System.getLogger(InfraTest.class.getName());
+public class InfraK8sTest {
+    private static final System.Logger log = System.getLogger(InfraK8sTest.class.getName());
     private static final Network network = Network.newNetwork();
 
     private static final JdbcDatabaseContainer<?> srcMaster = new PostgreSQLContainer<>("postgres:17")
@@ -125,32 +125,32 @@ public class InfraTest {
         for (int i = 0; i < 4; i++) {
             futures.add(service.submit(() -> {
                 try {
-                    return StorageService.init(connectionProperty, configs, 20_000, true);
+                    return StorageService.init(connectionProperty, configs, 10_000, true);
                 } catch (Exception e) {
                     throw new RuntimeException(e);
                 }
             }));
         }
 
-        Thread.sleep(1_000);
+        Thread.sleep(2_000);
 
-        log.log(System.Logger.Level.INFO,"[💥 DB CRASH] Stopping PostgreSQL Source Master Node immediately...");
+        log.log(System.Logger.Level.INFO,"[💥 DB CRASH SOURCE] Stopping PostgreSQL Source Master Node immediately...");
         srcMaster.stop();
-        log.log(System.Logger.Level.INFO,"[🚀 PROMOTE] Promoting Source Replica container to become the new READ-WRITE Master...");
+        log.log(System.Logger.Level.INFO,"[🚀 PROMOTE SOURCE] Promoting Source Replica container to become the new READ-WRITE Master...");
         Container.ExecResult srcExecResult = srcReplica.execInContainer(
                 "su", "-", "postgres", "-c", "/usr/lib/postgresql/17/bin/pg_ctl promote -D /var/lib/postgresql/data"
         );
-        log.log(System.Logger.Level.INFO,"[🚀 PROMOTE] pg_ctl output: {0}", srcExecResult.getStdout().trim());
+        log.log(System.Logger.Level.INFO,"[🚀 PROMOTE SOURCE] pg_ctl output: {0}", srcExecResult.getStdout().trim());
 
-        Thread.sleep(1_000);
+        Thread.sleep(7_000);
 
-        log.log(System.Logger.Level.INFO,"[💥 DB CRASH] Stopping PostgreSQL Target Master Node immediately...");
+        log.log(System.Logger.Level.INFO,"[💥 DB CRASH TARGET] Stopping PostgreSQL Target Master Node immediately...");
         trgMaster.stop();
-        log.log(System.Logger.Level.INFO,"[🚀 PROMOTE] Promoting Target Replica container to become the new READ-WRITE Master...");
+        log.log(System.Logger.Level.INFO,"[🚀 PROMOTE TARGET] Promoting Target Replica container to become the new READ-WRITE Master...");
         Container.ExecResult trgExecResult = trgReplica.execInContainer(
                 "su", "-", "postgres", "-c", "/usr/lib/postgresql/17/bin/pg_ctl promote -D /var/lib/postgresql/data"
         );
-        log.log(System.Logger.Level.INFO,"[🚀 PROMOTE] pg_ctl output: {0}", trgExecResult.getStdout().trim());
+        log.log(System.Logger.Level.INFO,"[🚀 PROMOTE TARGET] pg_ctl output: {0}", trgExecResult.getStdout().trim());
 
         Thread.sleep(1_000);
 
@@ -244,14 +244,12 @@ public class InfraTest {
         targetCount = countRows(connectionProperty.getToProperty(), "select count(*) from public.k8s");
         result = new TestResult(sourceCount, targetCount, null);
         System.out.println("Source count: " + result.sourceCount() + ", target count: " + result.targetCount());
-//        Thread.sleep(900_000);
         log.log(System.Logger.Level.INFO, "Finished test k8sNotNullFailure...");
         assertEquals(result.sourceCount(), result.targetCount(),
                 "Несмотря на падение источника, Бублик должен восстановить упавшие чанки и перелить ровно 100% данных (At-Least-Once)");
     }
 
     @Test
-//    @RepeatedTest(3)
     void k8sKillPod() throws Exception {
         log.log(System.Logger.Level.INFO, "Starting test k8sKillPod...");
         ConnectionProperty connectionProperty = getConnectionProperty(2, 1000, "kill_pod");

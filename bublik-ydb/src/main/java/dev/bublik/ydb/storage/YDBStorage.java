@@ -23,8 +23,9 @@ public class YDBStorage extends JDBCStorage {
     public YDBStorage(Properties properties,
                       ConnectionProperty connectionProperty,
                       Table outboxTable,
-                      boolean clusterMode) throws SQLException {
-        super(properties, connectionProperty, outboxTable, clusterMode);
+                      boolean clusterMode,
+                      TransferMode transferMode) throws SQLException {
+        super(properties, connectionProperty, outboxTable, clusterMode, transferMode);
     }
 
     private YDBStorage(Builder builder) {

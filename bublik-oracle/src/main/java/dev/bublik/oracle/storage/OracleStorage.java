@@ -27,8 +27,9 @@ public class OracleStorage extends JDBCStorage {
     public OracleStorage(Properties properties,
                          ConnectionProperty connectionProperty,
                          Table outboxTable,
-                         boolean clusterMode) throws SQLException {
-        super(properties, connectionProperty, outboxTable, clusterMode);
+                         boolean clusterMode,
+                         TransferMode transferMode) throws SQLException {
+        super(properties, connectionProperty, outboxTable, clusterMode, transferMode);
     }
 
     private OracleStorage(Builder builder) {

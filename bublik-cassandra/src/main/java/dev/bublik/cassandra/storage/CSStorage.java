@@ -16,6 +16,7 @@ import dev.bublik.cassandra.service.CSTableService;
 import dev.bublik.cassandra.storage.cassandraaddons.MM3;
 import dev.bublik.core.constants.ChunkStatus;
 import dev.bublik.core.constants.PGKeywords;
+import dev.bublik.core.constants.TransferMode;
 import dev.bublik.core.model.*;
 import dev.bublik.core.service.Source;
 import dev.bublik.core.storage.Storage;
@@ -40,8 +41,9 @@ abstract class CSStorage extends Storage implements Source {
     protected CSStorage(Properties properties,
                         ConnectionProperty connectionProperty,
                         Table outboxTable,
-                        boolean clusterMode) {
-        super(properties, connectionProperty, outboxTable, clusterMode);
+                        boolean clusterMode,
+                        TransferMode transferMode) {
+        super(properties, connectionProperty, outboxTable, clusterMode, transferMode);
         this.batchSize = getBatchSize(connectionProperty);
         this.threadCount = connectionProperty.getThreadCount();
 //        this.csPool = new CSPool(getStorageClass().getProperties(), connectionProperty.getThreadCount());

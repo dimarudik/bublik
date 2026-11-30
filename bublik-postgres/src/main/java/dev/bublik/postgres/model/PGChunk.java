@@ -27,6 +27,12 @@ public class PGChunk<K extends Long, T extends Long, S extends Connection, R ext
             PreparedStatement updateStatus;
             if (errMsg == null) {
                 switch (newStatus) {
+                    case UNASSIGNED:
+                        updateStatus = connection.prepareStatement(
+                                DML_UPDATE_STATUS_CHUNK_TABLE_UNASSIGNED.replace("$tableName", chunkTableName));
+                        updateStatus.setString(1, newStatus.toString());
+                        updateStatus.setLong(2, this.getId());
+                        break;
                     case ASSIGNED:
                         updateStatus = connection.prepareStatement(
                                 DML_UPDATE_STATUS_CHUNK_TABLE_ASSIGNED.replace("$tableName", chunkTableName));

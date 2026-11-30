@@ -41,8 +41,9 @@ public class CassandraStorage extends CSStorage {
     public CassandraStorage(Properties properties,
                             ConnectionProperty connectionProperty,
                             Table outboxTable,
-                            boolean clusterMode) {
-        super(properties, connectionProperty, outboxTable, clusterMode);
+                            boolean clusterMode,
+                            TransferMode transferMode) {
+        super(properties, connectionProperty, outboxTable, clusterMode, transferMode);
     }
 
     private CassandraStorage(Builder builder) {

@@ -25,6 +25,7 @@ import java.net.InetSocketAddress;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -40,7 +41,8 @@ public class CassandraMigrationTest {
             .parse(CASSANDRA)
             .asCompatibleSubstituteFor("cassandra");
 
-    static final CassandraContainer cassandraContainer = new CassandraContainer(CASSANDRA_STABLE);
+    static final CassandraContainer cassandraContainer = new CassandraContainer(CASSANDRA_STABLE)
+            .withStartupTimeout(Duration.of(10, ChronoUnit.MINUTES));
 
     static HikariDataSource postgresDataSource;
     static CqlSession cassandraSession;
@@ -68,7 +70,9 @@ public class CassandraMigrationTest {
         DriverConfigLoader configLoader = DriverConfigLoader.programmaticBuilder()
                 .withInt(DefaultDriverOption.CONNECTION_POOL_LOCAL_SIZE, expectedCassandraPoolSize)
                 .withInt(DefaultDriverOption.CONNECTION_POOL_REMOTE_SIZE, expectedCassandraPoolSize)
-                .withDuration(DefaultDriverOption.REQUEST_TIMEOUT, Duration.ofSeconds(10))
+                .withDuration(DefaultDriverOption.REQUEST_TIMEOUT, Duration.ofSeconds(30))
+                .withDuration(DefaultDriverOption.CONNECTION_INIT_QUERY_TIMEOUT, Duration.ofSeconds(30))
+                .withDuration(DefaultDriverOption.METADATA_SCHEMA_REQUEST_TIMEOUT, Duration.ofSeconds(30))
                 .build();
 
         cassandraSession = CqlSession.builder()

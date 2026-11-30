@@ -41,8 +41,9 @@ public class KafkaStorage extends Storage {
 
     protected KafkaStorage(Properties properties,
                            ConnectionProperty connectionProperty,
-                           boolean clusterMode) {
-        super(properties, connectionProperty, clusterMode);
+                           boolean clusterMode,
+                           TransferMode transferMode) {
+        super(properties, connectionProperty, clusterMode, transferMode);
         Properties kafkaProperties = buildKafkaProperties(connectionProperty.getToProperties());
         this.kafkaProducer = new KafkaProducer<>(kafkaProperties);
         this.topic = connectionProperty.getToProperties().get("topic");
@@ -51,8 +52,9 @@ public class KafkaStorage extends Storage {
     public KafkaStorage(Properties properties,
                         ConnectionProperty connectionProperty,
                         Table outboxTable,
-                        boolean clusterMode) {
-        this(properties, connectionProperty, clusterMode);
+                        boolean clusterMode,
+                        TransferMode transferMode) {
+        this(properties, connectionProperty, clusterMode, transferMode);
     }
 
     private KafkaStorage(Builder builder) {

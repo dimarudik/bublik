@@ -1,5 +1,6 @@
 package dev.bublik.cassandra.storage;
 
+import dev.bublik.core.constants.TransferMode;
 import dev.bublik.core.model.ConnectionProperty;
 import dev.bublik.core.model.Table;
 import dev.bublik.core.service.StorageFactory;
@@ -20,7 +21,8 @@ public class CassandraStorageFactory implements StorageFactory {
                           ConnectionProperty connectionProperty,
                           Table table,
                           boolean clusterMode,
-                          boolean isSource) throws SQLException {
-        return new CassandraStorage(properties, connectionProperty, table, clusterMode);
+                          boolean isSource,
+                          TransferMode transferMode) throws SQLException {
+        return new CassandraStorage(properties, connectionProperty, table, clusterMode, transferMode);
     }
 }

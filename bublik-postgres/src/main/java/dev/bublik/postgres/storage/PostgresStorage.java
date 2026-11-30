@@ -44,8 +44,9 @@ public class PostgresStorage extends JDBCStorage {
     public PostgresStorage(Properties properties,
                            ConnectionProperty connectionProperty,
                            Table outboxTable,
-                           boolean clusterMode) throws SQLException {
-        super(properties, connectionProperty, outboxTable, clusterMode);
+                           boolean clusterMode,
+                           TransferMode transferMode) throws SQLException {
+        super(properties, connectionProperty, outboxTable, clusterMode, transferMode);
     }
 
     private PostgresStorage(Builder builder) {
@@ -225,8 +226,9 @@ public class PostgresStorage extends JDBCStorage {
                     }
                 }
             } else {
-                String chunkTableName = getOutboxTable().tableToString();
+                holdInstanceSignalLock();
 
+                String chunkTableName = getOutboxTable().tableToString();
                 String findForeignPodsSql = "SELECT DISTINCT uuid FROM " + chunkTableName +
                         " WHERE status IN ('ASSIGNED', 'LOCKED') AND uuid <> ? ";
 
@@ -298,6 +300,43 @@ public class PostgresStorage extends JDBCStorage {
 
     @Override
     public void holdInstanceSignalLock() throws SQLException {
+        if (!clusterMode) return;
+
+        // Если сигнальное соединение уже открыто и валидно — блокировка уже удерживается на текущем мастере
+        if (this.signalConnection != null) {
+            try {
+                if (!this.signalConnection.isClosed() && this.signalConnection.isValid(1)) {
+                    return;
+                }
+            } catch (SQLException ignored) {
+            }
+            // Старое соединение умерло (например, при failover БД) — закрываем и пересоздаём
+            try {
+                this.signalConnection.close();
+            } catch (SQLException ignored) {
+            }
+            this.signalConnection = null;
+        }
+
+        this.signalConnection = this.getPoolConnection();
+        String sql = "SELECT pg_advisory_lock(hashtext(?))";
+        try (PreparedStatement ps = this.signalConnection.prepareStatement(sql)) {
+            ps.setString(1, getInstanceUuid());
+            ps.executeQuery();
+            log.log(System.Logger.Level.INFO, "Pod {0} acquired instance signal lock on primary.", getInstanceUuid());
+        } catch (SQLException e) {
+            try {
+                this.signalConnection.close();
+            } catch (SQLException ignored) {
+            }
+            this.signalConnection = null;
+            throw e;
+        }
+    }
+
+/*
+    @Override
+    public void holdInstanceSignalLock() throws SQLException {
         signalConnection = this.getPoolConnection();
         String sql = "SELECT pg_advisory_lock(hashtext(?))";
         try (PreparedStatement ps = signalConnection.prepareStatement(sql)) {
@@ -305,6 +344,7 @@ public class PostgresStorage extends JDBCStorage {
             ps.executeQuery();
         }
     }
+*/
 
     @Override
     public void waitForTablesToExist(Storage targetStorage, List<Config> configs) throws SQLException {
@@ -486,7 +526,7 @@ public class PostgresStorage extends JDBCStorage {
     @Override
     public String buildStartEndOfChunk(Config config, Table sourceTable) {
         if (!clusterMode) {
-            if (ignorePrimaryKeyFailures) {
+            if (ignorePrimaryKeyFailures && transferMode == TransferMode.COPY) {
                 return "SELECT chunk_id, uuid, start_page, end_page, task_name, status FROM " +
                         getOutboxTable().tableToString() + " WHERE " +
                         "task_name = ? AND status IN ('UNASSIGNED') " +
@@ -498,7 +538,7 @@ public class PostgresStorage extends JDBCStorage {
                         " LIMIT " + threadCount * 4;
             }
         } else {
-            if (ignorePrimaryKeyFailures) {
+            if (ignorePrimaryKeyFailures && transferMode == TransferMode.COPY) {
                 return "SELECT chunk_id, uuid, start_page, end_page, task_name, status FROM " +
                         getOutboxTable().tableToString() + " WHERE " +
                         "task_name = ? " +
@@ -548,6 +588,66 @@ public class PostgresStorage extends JDBCStorage {
 
     @Override
     public void printChunkStatus() {
+        String tableName = getOutboxTable().tableToString();
+        try (Connection conn = getPoolConnection();
+             Statement stmt = conn.createStatement()) {
+
+            if (!clusterMode) {
+                StringJoiner joiner = new StringJoiner(" | ");
+                String sql = "SELECT status, count(*) FROM " + tableName + " GROUP BY status ORDER BY status";
+                try (ResultSet rs = stmt.executeQuery(sql)) {
+                    while (rs.next()) {
+                        joiner.add(rs.getString(1) + ": " + rs.getInt(2));
+                    }
+                }
+                if (joiner.length() > 0) {
+                    log.log(System.Logger.Level.INFO, "Chunks summary -> [ {0} ]", joiner.toString());
+                }
+            } else {
+                String sql = "SELECT COALESCE(uuid, 'UNASSIGNED') AS pod_uuid, status, count(*) " +
+                        "FROM " + tableName + " GROUP BY uuid, status ORDER BY pod_uuid, status";
+
+                Map<String, StringJoiner> podStats = new LinkedHashMap<>();
+                Map<String, Integer> totalStats = new TreeMap<>();
+
+                try (ResultSet rs = stmt.executeQuery(sql)) {
+                    while (rs.next()) {
+                        String podUuid = rs.getString(1);
+                        String status = rs.getString(2);
+                        int count = rs.getInt(3);
+
+                        totalStats.merge(status, count, Integer::sum);
+                        podStats.computeIfAbsent(podUuid, k -> new StringJoiner(" | "))
+                                .add(status + ": " + count);
+                    }
+                }
+
+                if (!totalStats.isEmpty()) {
+                    StringJoiner totalJoiner = new StringJoiner(" | ");
+                    totalStats.forEach((st, cnt) -> totalJoiner.add(st + ": " + cnt));
+
+                    StringBuilder report = new StringBuilder();
+                    report.append("\n=== Cluster Chunks Summary [ ").append(totalJoiner).append(" ] ===");
+
+                    for (Map.Entry<String, StringJoiner> entry : podStats.entrySet()) {
+                        String podId = entry.getKey();
+                        // Укорачиваем UUID до первых 8 символов для компактности (или оставляем целиком)
+                        String label = "UNASSIGNED".equals(podId)
+                                ? "Queue (UNASSIGNED)"
+                                : (podId.equals(getInstanceUuid()) ? "Pod " + podId + " (self)" : "Pod " + podId);
+//                                : (podId.equals(getInstanceUuid()) ? "Pod " + podId.substring(0, 8) + " (self)" : "Pod " + podId.substring(0, 8));
+                        report.append("\n  • ").append(String.format("%-47s", label)).append(" -> [ ").append(entry.getValue()).append(" ]");
+                    }
+                    log.log(System.Logger.Level.INFO, report.toString());
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+/*
+    @Override
+    public void printChunkStatus() {
         StringJoiner joiner = new StringJoiner(" | ");
         String sql = "SELECT status, count(*) FROM " + getOutboxTable().tableToString() + " GROUP BY status ORDER BY status";
         try (Connection conn = getPoolConnection();
@@ -561,9 +661,9 @@ public class PostgresStorage extends JDBCStorage {
                 log.log(System.Logger.Level.INFO, "Chunks summary -> [ {0} ]", joiner.toString());
             }
         } catch (Exception e) {
-            log.log(System.Logger.Level.ERROR, "Error while printing chunk status: {0}", e);
         }
     }
+*/
 
     @Override
     public Table2Table getTable2Table(Table sourceTable,
@@ -1869,7 +1969,8 @@ public class PostgresStorage extends JDBCStorage {
         try (Connection connection = getPoolConnection()) {
             fulfillChunks(configs, required, connection);
             connection.commit();
-            log.log(System.Logger.Level.INFO, "Chunk table {0} fulfilled successfully", getOutboxTable().tableToString());
+            log.log(System.Logger.Level.INFO, "Chunk table {0} fulfilled successfully by {1}",
+                    getOutboxTable().tableToString(), getInstanceUuid());
         }
     }
 
@@ -1967,11 +2068,13 @@ public class PostgresStorage extends JDBCStorage {
                 createTable.executeUpdate(DDL_CREATE_CHUNK_TABLE.replace("$tableName",
                         getOutboxTable().tableToString()));
                 connection.commit();
-                log.log(System.Logger.Level.INFO, "Chunk table {0} created successfully", getOutboxTable().tableToString());
+                log.log(System.Logger.Level.INFO, "Chunk table {0} created successfully by {1}",
+                        getOutboxTable().tableToString(), getInstanceUuid());
             } else {
                 createTable.executeUpdate(DDL_CREATE_CHUNK_TABLE.replace("$tableName",
                         getOutboxTable().tableToString()));
-                log.log(System.Logger.Level.INFO, "Chunk table {0} created successfully", getOutboxTable().tableToString());
+                log.log(System.Logger.Level.INFO, "Chunk table {0} created successfully by {1}",
+                        getOutboxTable().tableToString(), getInstanceUuid());
                 fulfillChunks(configs, rows, connection);
 /*
                 try {
@@ -1983,7 +2086,8 @@ public class PostgresStorage extends JDBCStorage {
                 connection.commit();
             }
         } catch (SQLException e) {
-            log.log(System.Logger.Level.ERROR, "Chunk table {0} already exists", getOutboxTable().tableToString());
+            log.log(System.Logger.Level.ERROR, "Chunk table {0} already exists {1}",
+                    getOutboxTable().tableToString(), getInstanceUuid());
             throw new SQLException(e);
         }
     }

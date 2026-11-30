@@ -7,10 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.JdbcDatabaseContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 
-import java.sql.Connection;
-import java.sql.DriverManager;
-import java.sql.PreparedStatement;
-import java.sql.SQLException;
+import java.sql.*;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -59,7 +56,7 @@ public class OneToManyTest {
     }
 
     @Test
-    void oneToMany() throws Exception {
+    void oneSourceTwoTarget() throws Exception {
         ExecutorService service = Executors.newFixedThreadPool(2);
         List<Future<TestResult>> futures = new ArrayList<>();
         long targetCount = 0;
@@ -101,6 +98,12 @@ public class OneToManyTest {
 
         service.shutdown();
         service.close();
+        try (Connection connection = DriverManager.getConnection(getJdbcProperties(source).getProperty("url"), getJdbcProperties(source));
+             Statement statement = connection.createStatement()) {
+            statement.executeUpdate("drop table " + chunkTable.getSchemaName() + "." + chunkTable.getTableName());
+            statement.executeUpdate("drop table " + chunkTable2.getSchemaName() + "." + chunkTable2.getTableName());
+        } catch (SQLException e) {}
+
         System.out.println("sourceCount = " + sourceCount + "\ntargetCount = " + targetCount);
         assertEquals(sourceCount, targetCount);
     }

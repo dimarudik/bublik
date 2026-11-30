@@ -46,6 +46,8 @@ public abstract class SQLConstants {
             "SELECT COUNT(1) FROM $tableName WHERE status IN ('UNASSIGNED', 'ASSIGNED', 'LOCKED', 'PROCESSED_WITH_ERROR') ";
     public static final String DML_UPDATE_STATUS_CHUNK_TABLE_LOCKED =
             "update $tableName set status = 'LOCKED', uuid = ?, err_msg = NULL where chunk_id = ?";
+    public static final String DML_UPDATE_STATUS_CHUNK_TABLE_UNASSIGNED =
+            "update $tableName set status = ?, err_msg = null, start_ts = null, uuid = null where chunk_id = ?";
     public static final String DML_UPDATE_STATUS_CHUNK_TABLE_ASSIGNED =
             "update $tableName set status = ?, err_msg = null, start_ts = now() where chunk_id = ?";
     public static final String DML_UPDATE_STATUS_CHUNK_TABLE_PROCESSED =

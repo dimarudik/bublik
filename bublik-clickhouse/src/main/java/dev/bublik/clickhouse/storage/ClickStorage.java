@@ -20,8 +20,9 @@ abstract class ClickStorage extends Storage implements Source {
     public ClickStorage(Properties properties,
                         ConnectionProperty connectionProperty,
                         Table outboxTable,
-                        boolean clusterMode) {
-        super(properties, connectionProperty, outboxTable, clusterMode);
+                        boolean clusterMode,
+                        TransferMode transferMode) {
+        super(properties, connectionProperty, outboxTable, clusterMode, transferMode);
         this.threadCount = connectionProperty.getThreadCount();
 //        this.clickClient = new ClickClient(getStorageClass().getProperties(), connectionProperty.getThreadCount());
         this.clickClient = new ClickClient(properties, connectionProperty.getThreadCount());
