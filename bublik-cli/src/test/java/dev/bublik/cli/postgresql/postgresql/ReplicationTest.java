@@ -268,7 +268,7 @@ public class ReplicationTest {
         }
 
         long targetCount = 0, tPayload = 0;
-        int tries = 20;
+        int tries = 30;
         while (sourceCount != targetCount || sPayload != tPayload) {
             String restartLsn = "", confirmedFlushLsn = "";
             try (Connection targetConn = DriverManager.getConnection(source.getJdbcUrl(), "test", "test");

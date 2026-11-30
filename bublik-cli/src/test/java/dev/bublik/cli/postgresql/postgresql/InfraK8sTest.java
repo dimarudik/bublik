@@ -93,13 +93,26 @@ public class InfraK8sTest {
             .waitingFor(Wait.forLogMessage(".*database system is ready to accept read-only connections.*\\s", 1))
             .dependsOn(trgMaster);
 
-
     @BeforeAll
     static void setUp() throws Exception {
         srcMaster.start();
         srcReplica.start();
         trgMaster.start();
         trgReplica.start();
+
+        // Включаем синхронную репликацию, чтобы при stop() мастера в тесте фейловера
+        // ни одна закоммиченная транзакция не потерялась в асинхронном WAL
+        enableSyncReplication(srcMaster);
+        enableSyncReplication(trgMaster);
+    }
+
+    private static void enableSyncReplication(JdbcDatabaseContainer<?> master) throws SQLException {
+        try (Connection conn = DriverManager.getConnection(master.getJdbcUrl(), master.getUsername(), master.getPassword());
+             Statement stmt = conn.createStatement()) {
+            stmt.execute("ALTER SYSTEM SET synchronous_standby_names = '*'");
+            stmt.execute("ALTER SYSTEM SET synchronous_commit = 'on'");
+            stmt.execute("SELECT pg_reload_conf()");
+        }
     }
 
     @AfterAll

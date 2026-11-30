@@ -434,7 +434,6 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
                 releaseDistributedLock(cleanupLockConn, cleanupLockId);
             }
         }
-
     }
 
     private boolean isTransientDatabaseError(Throwable throwable) {
