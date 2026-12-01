@@ -2002,11 +2002,11 @@ public class PostgresStorage extends JDBCStorage {
                     "{0}.{1} \t\t\t relpages : {2}\t heap_blks_total : {3}\t reltuples : {4}\t rowsInChunk : {5}\t pagesInChunk : {6} ",
                     config.fromSchemaName(),
                     config.fromTableName(),
-                    relpages,
-                    heap_blks_total,
-                    reltuples,
-                    (double) required,
-                    pagesInChunk);
+                    String.valueOf(relpages),
+                    String.valueOf(heap_blks_total),
+                    String.valueOf(reltuples),
+                    String.valueOf((double) required),
+                    String.valueOf(pagesInChunk));
             insertCtidChunksV2(connection, config, table, 0, relpages, pagesInChunk,
                     ChunkStatus.UNASSIGNED, required, getOutboxTable().tableToString());
 

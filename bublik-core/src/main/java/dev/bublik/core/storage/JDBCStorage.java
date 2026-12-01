@@ -231,7 +231,7 @@ public abstract class JDBCStorage extends Storage implements JDBCStorageService 
                     this.signalConnection.close();
                 }
             } catch (Exception e) {
-                log.log(System.Logger.Level.ERROR, "Error of closing dynamic heartbeat connection: {0}", e.getMessage());
+//                log.log(System.Logger.Level.ERROR, "Error of closing dynamic heartbeat connection: {0}", e.getMessage());
             } finally {
                 this.signalConnection = null;
             }

@@ -166,7 +166,7 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
         int errorCounter = 0;
         int transientBatchErrors = 0;
         log.log(System.Logger.Level.INFO, "THREADS: {0}", threadCount);
-        log.log(System.Logger.Level.INFO, "FETCH_SIZE: {0}", getFetchSize());
+        log.log(System.Logger.Level.INFO, "FETCH_SIZE: {0}", String.valueOf(getFetchSize()));
 
         Throwable lastSubmittedException = null;
         List<TableMigrationContext> migrationContexts = getTableMigrationContexts(configs, targetStorage);
@@ -265,10 +265,10 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
                                 // Если упал сам source — запрос упадёт в catch, и чанк заберётся через heartbeat после промоушена.
                                 chunk.interStageSaveChunkStatus(UNASSIGNED, false, null, null, getOutboxTable().tableToString());
                             } catch (SQLException ignored) {}
-                            if (this instanceof JDBCStorage) {
+                            if (this instanceof JDBCStorage && chunk.getSourceSession() != null) {
                                 try { chunk.getSourceSession().close(); } catch (SQLException ignored) {}
                             }
-                            if (targetStorage instanceof JDBCStorage) {
+                            if (targetStorage instanceof JDBCStorage && chunk.getTargetSession() != null) {
                                 try { chunk.getTargetSession().close(); } catch (SQLException ignored) {}
                             }
                             throw new RuntimeException("Transient DB error on ChunkId = " + chunk.getId(), e);
@@ -387,7 +387,8 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
                             "Critical error threshold reached ({0}/{1}). Finishing pipeline...",
                             errorCounter, threadCount * 2, lastSubmittedException);
                     setSuccessful(false);
-                    throw new RuntimeException("Unrecoverable error in migration pipeline", lastSubmittedException);
+                    throw new RuntimeException("Unrecoverable error in migration pipeline " + getInstanceUuid(),
+                            lastSubmittedException);
                 } else {
                     log.log(System.Logger.Level.WARNING,
                             "Batch execution had fatal errors. Total accumulated errors: {0}. Proceeding to next batch... {1}",
@@ -617,10 +618,10 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
         long freeMemory = runtime.freeMemory();
         long usedMemory = totalMemory - freeMemory;
         log.log(System.Logger.Level.INFO, "=================== MEMORY INFO =========================");
-        log.log(System.Logger.Level.INFO, "Max Heap Size (-Xmx):   {0} MB", maxMemory == Long.MAX_VALUE ? "Unlimited" : maxMemory / byteToMb);
-        log.log(System.Logger.Level.INFO, "Allocated Heap Size:    {0} MB", totalMemory / byteToMb);
-        log.log(System.Logger.Level.INFO, "Used Heap Memory:       {0} MB", usedMemory / byteToMb);
-        log.log(System.Logger.Level.INFO, "Free Heap Memory:       {0} MB", (maxMemory - usedMemory) / byteToMb);
+        log.log(System.Logger.Level.INFO, "Max Heap Size (-Xmx):   {0} MB", maxMemory == Long.MAX_VALUE ? "Unlimited" : String.valueOf(maxMemory / byteToMb));
+        log.log(System.Logger.Level.INFO, "Allocated Heap Size:    {0} MB", String.valueOf(totalMemory / byteToMb));
+        log.log(System.Logger.Level.INFO, "Used Heap Memory:       {0} MB", String.valueOf(usedMemory / byteToMb));
+        log.log(System.Logger.Level.INFO, "Free Heap Memory:       {0} MB", String.valueOf((maxMemory - usedMemory) / byteToMb));
         log.log(System.Logger.Level.INFO, "==========================================================");
     }
 

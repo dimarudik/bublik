@@ -19,6 +19,8 @@ import static dev.bublik.cli.TestUtils.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 public class OneToManyTest {
+    private static final System.Logger log = System.getLogger(OneToManyTest.class.getName());
+
     private static int rows = 50000;
     private static boolean sync = false;
     private static JdbcDatabaseContainer<?> source = new PostgreSQLContainer<>("postgres")
@@ -57,6 +59,8 @@ public class OneToManyTest {
 
     @Test
     void oneSourceTwoTarget() throws Exception {
+        log.log(System.Logger.Level.INFO, "Starting test oneSourceTwoTarget...");
+
         ExecutorService service = Executors.newFixedThreadPool(2);
         List<Future<TestResult>> futures = new ArrayList<>();
         long targetCount = 0;
@@ -105,11 +109,14 @@ public class OneToManyTest {
         } catch (SQLException e) {}
 
         System.out.println("sourceCount = " + sourceCount + "\ntargetCount = " + targetCount);
+        log.log(System.Logger.Level.INFO, "Finished test oneSourceTwoTarget...");
         assertEquals(sourceCount, targetCount);
     }
 
     @Test
     void notNullFailure2() throws Exception {
+        log.log(System.Logger.Level.INFO, "Starting test notNullFailure2...");
+
         long targetCount = 0;
         long sourceCount = 0;
 
@@ -202,6 +209,8 @@ public class OneToManyTest {
         service2.close();
         System.out.println("sourceCount = " + sourceCount + "\ntargetCount = " + targetCount);
 //        Thread.sleep(600_000);
+        log.log(System.Logger.Level.INFO, "Finished test notNullFailure2...");
+
         assertEquals(sourceCount, targetCount);
     }
 }
