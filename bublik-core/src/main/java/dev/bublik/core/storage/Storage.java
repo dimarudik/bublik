@@ -265,10 +265,10 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
                                 // Если упал сам source — запрос упадёт в catch, и чанк заберётся через heartbeat после промоушена.
                                 chunk.interStageSaveChunkStatus(UNASSIGNED, false, null, null, getOutboxTable().tableToString());
                             } catch (SQLException ignored) {}
-                            if (this instanceof JDBCStorage) {
+                            if (this instanceof JDBCStorage && chunk.getSourceSession() != null) {
                                 try { chunk.getSourceSession().close(); } catch (SQLException ignored) {}
                             }
-                            if (targetStorage instanceof JDBCStorage) {
+                            if (targetStorage instanceof JDBCStorage && chunk.getTargetSession() != null) {
                                 try { chunk.getTargetSession().close(); } catch (SQLException ignored) {}
                             }
                             throw new RuntimeException("Transient DB error on ChunkId = " + chunk.getId(), e);
@@ -387,7 +387,8 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
                             "Critical error threshold reached ({0}/{1}). Finishing pipeline...",
                             errorCounter, threadCount * 2, lastSubmittedException);
                     setSuccessful(false);
-                    throw new RuntimeException("Unrecoverable error in migration pipeline", lastSubmittedException);
+                    throw new RuntimeException("Unrecoverable error in migration pipeline " + getInstanceUuid(),
+                            lastSubmittedException);
                 } else {
                     log.log(System.Logger.Level.WARNING,
                             "Batch execution had fatal errors. Total accumulated errors: {0}. Proceeding to next batch... {1}",
