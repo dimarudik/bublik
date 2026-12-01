@@ -99,9 +99,6 @@ public class InfraK8sTest {
         srcReplica.start();
         trgMaster.start();
         trgReplica.start();
-
-        // Включаем синхронную репликацию, чтобы при stop() мастера в тесте фейловера
-        // ни одна закоммиченная транзакция не потерялась в асинхронном WAL
         enableSyncReplication(srcMaster);
         enableSyncReplication(trgMaster);
     }

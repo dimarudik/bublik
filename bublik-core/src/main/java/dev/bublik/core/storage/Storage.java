@@ -349,7 +349,6 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
             boolean hasTransientErrors = false;
             try {
                 List<Future<Chunk<?, ?, ?, ?>>> futures = batchService.invokeAll(tasks);
-
                 for (Future<Chunk<?, ?, ?, ?>> future : futures) {
                     try {
                         Chunk<?, ?, ?, ?> chunk = future.get();

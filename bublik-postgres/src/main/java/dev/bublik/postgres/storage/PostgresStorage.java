@@ -522,19 +522,18 @@ public class PostgresStorage extends JDBCStorage {
         }
     }
 
-    // Тут формируется список необработанных чанков, принадлежащих данному поду, в количестве threadCount * 4
     @Override
     public String buildStartEndOfChunk(Config config, Table sourceTable) {
         if (!clusterMode) {
             if (ignorePrimaryKeyFailures && transferMode == TransferMode.COPY) {
                 return "SELECT chunk_id, uuid, start_page, end_page, task_name, status FROM " +
                         getOutboxTable().tableToString() + " WHERE " +
-                        "task_name = ? AND status IN ('UNASSIGNED') " +
+                        "task_name = ? AND status IN ('UNASSIGNED', 'ASSIGNED') " +
                         " LIMIT " + threadCount * 4;
             } else {
                 return "SELECT chunk_id, uuid, start_page, end_page, task_name, status FROM " +
                         getOutboxTable().tableToString() + " WHERE " +
-                        "task_name = ? AND status IN ('UNASSIGNED', 'PROCESSED_WITH_ERROR') " +
+                        "task_name = ? AND status IN ('UNASSIGNED', 'ASSIGNED', 'PROCESSED_WITH_ERROR') " +
                         " LIMIT " + threadCount * 4;
             }
         } else {
