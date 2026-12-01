@@ -144,11 +144,13 @@ public interface StorageService {
     }
 
     static void printBublikHeader(ConnectionProperty property, int rows, TransferMode mode, boolean clusterMode) throws IOException {
-        log.log(System.Logger.Level.INFO, "Bublik starting...");
+        log.log(System.Logger.Level.INFO, "Bublik starting... TIMEZONE: {0} ({1})",
+                java.time.ZoneId.systemDefault(),
+                java.time.ZonedDateTime.now().format(java.time.format.DateTimeFormatter. ISO_OFFSET_DATE_TIME));
         String isolationLevel = property.getFromProperties().get("snapshotIsolationEnabled");
         boolean isSnapshotEnabled = Boolean.parseBoolean(isolationLevel);
         log.log(System.Logger.Level.INFO, "MODE: {0} {1}", mode, isSnapshotEnabled ? "| SNAPSHOT ISOLATION (REPEATABLE READ) ENABLED" : "");
-        if (rows > 0) log.log(System.Logger.Level.INFO, "Expected chunk size: {0}", rows);
+        if (rows > 0) log.log(System.Logger.Level.INFO, "Expected chunk size: {0}", String.valueOf(rows));
         log.log(System.Logger.Level.INFO, "VERSION : {0}", getVersion());
         try {
             log.log(System.Logger.Level.INFO, "WORKSTATION: {0}", InetAddress.getLocalHost().getHostName());

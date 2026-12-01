@@ -166,7 +166,7 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
         int errorCounter = 0;
         int transientBatchErrors = 0;
         log.log(System.Logger.Level.INFO, "THREADS: {0}", threadCount);
-        log.log(System.Logger.Level.INFO, "FETCH_SIZE: {0}", getFetchSize());
+        log.log(System.Logger.Level.INFO, "FETCH_SIZE: {0}", String.valueOf(getFetchSize()));
 
         Throwable lastSubmittedException = null;
         List<TableMigrationContext> migrationContexts = getTableMigrationContexts(configs, targetStorage);
@@ -617,10 +617,10 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
         long freeMemory = runtime.freeMemory();
         long usedMemory = totalMemory - freeMemory;
         log.log(System.Logger.Level.INFO, "=================== MEMORY INFO =========================");
-        log.log(System.Logger.Level.INFO, "Max Heap Size (-Xmx):   {0} MB", maxMemory == Long.MAX_VALUE ? "Unlimited" : maxMemory / byteToMb);
-        log.log(System.Logger.Level.INFO, "Allocated Heap Size:    {0} MB", totalMemory / byteToMb);
-        log.log(System.Logger.Level.INFO, "Used Heap Memory:       {0} MB", usedMemory / byteToMb);
-        log.log(System.Logger.Level.INFO, "Free Heap Memory:       {0} MB", (maxMemory - usedMemory) / byteToMb);
+        log.log(System.Logger.Level.INFO, "Max Heap Size (-Xmx):   {0} MB", maxMemory == Long.MAX_VALUE ? "Unlimited" : String.valueOf(maxMemory / byteToMb));
+        log.log(System.Logger.Level.INFO, "Allocated Heap Size:    {0} MB", String.valueOf(totalMemory / byteToMb));
+        log.log(System.Logger.Level.INFO, "Used Heap Memory:       {0} MB", String.valueOf(usedMemory / byteToMb));
+        log.log(System.Logger.Level.INFO, "Free Heap Memory:       {0} MB", String.valueOf((maxMemory - usedMemory) / byteToMb));
         log.log(System.Logger.Level.INFO, "==========================================================");
     }
 
