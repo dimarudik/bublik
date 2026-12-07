@@ -10,6 +10,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public interface StorageService {
     System.Logger log = System.getLogger(StorageService.class.getName());
@@ -133,9 +134,43 @@ public interface StorageService {
         printBublikHeader(property, rows, mode, clusterMode);
         try (Storage sourceStorage = getStorage(property.getFromProperty(), property, chunkTable, clusterMode, true, mode);
              Storage targetStorage = getStorage(property.getToProperty(), property, outboxTable,  clusterMode, false, mode)) {
-            assert sourceStorage != null;
-            sourceStorage.start(targetStorage, configs, rows, mode);
-            return new Storage2Storage(sourceStorage, targetStorage);
+
+            Thread migrationThread = Thread.currentThread();
+            AtomicBoolean finishedNormally = new AtomicBoolean(false);
+
+            Thread shutdownHook = new Thread(() -> {
+                if (!finishedNormally.get()) {
+                    if (sourceStorage != null) {
+                        sourceStorage.forceStop();
+                    }
+                    try {
+                        migrationThread.join(3_000);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        if (sourceStorage != null) {
+                            sourceStorage.closeStorage();
+                        }
+                        if (targetStorage != null) {
+                            targetStorage.closeStorage();
+                        }
+                        log.log(System.Logger.Level.INFO, "External storage resources have been forcefully closed on shutdown.");
+                    }
+                }
+            }, "bublik-shutdown-hook");
+
+            Runtime.getRuntime().addShutdownHook(shutdownHook);
+
+            try {
+                assert sourceStorage != null;
+                sourceStorage.start(targetStorage, configs, rows, mode);
+                finishedNormally.set(true);
+                return new Storage2Storage(sourceStorage, targetStorage);
+            } finally {
+                try {
+                    Runtime.getRuntime().removeShutdownHook(shutdownHook);
+                } catch (IllegalStateException ignored) {}
+            }
         } catch (SQLException e) {
             throw e;
         } catch (Exception e) {

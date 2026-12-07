@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static dev.bublik.core.constants.ChunkStatus.*;
 import static dev.bublik.core.constants.TransferMode.COPY;
@@ -20,9 +21,12 @@ import static dev.bublik.core.util.Utils.getStackTrace;
 
 public abstract class Storage implements StorageService, Wrapper, AutoCloseable, Source, Target {
     private static final System.Logger log = System.getLogger(Storage.class.getName());
-//    private final String instanceUuid = java.util.UUID.randomUUID().toString();
+    private final AtomicBoolean shutdownRequested = new AtomicBoolean(false);
+    protected final AtomicBoolean resourcesClosed = new AtomicBoolean(false);
+    private volatile ExecutorService batchService;
+    private volatile Thread runnerThread;
     private final String instanceUuid;
-    private final Properties properties;
+//    private final Properties properties;
     protected final boolean clusterMode;
     protected final TransferMode transferMode;
 
@@ -48,7 +52,7 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
                       Table outboxTable,
                       boolean clusterMode,
                       TransferMode transferMode) {
-        this.properties = properties;
+//        this.properties = properties;
         this.connectionProperty = connectionProperty;
         this.outboxTable = outboxTable;
         this.clusterMode = clusterMode;
@@ -59,7 +63,7 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
     }
 
     protected Storage(Builder<?, ?> builder) {
-        this.properties = null;
+//        this.properties = null;
         this.connectionProperty = null;
         this.tables = null;
         this.clusterMode = builder.clusterMode;
@@ -142,7 +146,12 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
 
     @Override
     public void start(Storage targetStorage, List<Config> cfgs, int rows, TransferMode mode) throws SQLException {
+        int errorCounter = 0;
+        int transientBatchErrors = 0;
+        int limitChunkRetries = 0;
+        this.runnerThread = Thread.currentThread();
         List<Config> configs = copyConfigs(cfgs);
+
         if (getOutboxTable() == null || getOutboxTable().getTableName() == null) {
             setOutboxTable(getDefaultSourceOutboxTable());
             log.log(System.Logger.Level.INFO, "Chunk table is not set. Using default name: {0}", getOutboxTable().tableToString());
@@ -161,276 +170,345 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
             }
         }
 
-        log.log(System.Logger.Level.INFO, "SOURCE version: {0}", getStorageVersion());
-        log.log(System.Logger.Level.INFO, "TARGET version: {0}", targetStorage.getStorageVersion());
-        int errorCounter = 0;
-        int transientBatchErrors = 0;
-        log.log(System.Logger.Level.INFO, "THREADS: {0}", threadCount);
-        log.log(System.Logger.Level.INFO, "FETCH_SIZE: {0}", String.valueOf(getFetchSize()));
-
+        printVersion(targetStorage);
         Throwable lastSubmittedException = null;
         List<TableMigrationContext> migrationContexts = getTableMigrationContexts(configs, targetStorage);
 
-//        holdInstanceSignalLock();
         getSnapshot();
-
-        int limitChunkRetries = 0;
-        do {
-            List<Chunk<?, ?, ?, ?>> chunks;
-            try {
-                chunks = getChunkList(migrationContexts, targetStorage);
-            } catch (SQLException e) {
-                if ("42P01".equals(e.getSQLState()) || e.getErrorCode() == 942) {
+        try {
+            do {
+                if (shutdownRequested.get()) {
                     break;
                 }
+                List<Chunk<?, ?, ?, ?>> chunks;
                 try {
-                    Thread.sleep(1_000);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    throw new RuntimeException(ie);
-                }
-                continue;
-            }
-            // проверяем, что в очереди нет чанков для обработки и все чанки уже обработаны
-            log.log(System.Logger.Level.INFO, "CHUNKS: {0}", chunks.size());
-            if(clusterMode) {
-                if (chunks.isEmpty()) {
-                    if (ignorePrimaryKeyFailures && isMigrationFinished()) {
+                    chunks = getChunkList(migrationContexts, targetStorage);
+                } catch (SQLException e) {
+                    if ("42P01".equals(e.getSQLState()) || e.getErrorCode() == 942) {
                         break;
                     }
-                    if (!isMigrationFullyFinished()) {
-                        if (limitChunkRetries > 70) {
-                            log.log(System.Logger.Level.ERROR, "CRITICAL: Cluster deadlock detected! Coordinated workers vanished or got stuck.");
+                    try {
+                        Thread.sleep(1_000);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException(ie);
+                    }
+                    continue;
+                }
+                // проверяем, что в очереди нет чанков для обработки и все чанки уже обработаны
+                log.log(System.Logger.Level.INFO, "CHUNKS: {0}", chunks.size());
+                if (clusterMode) {
+                    if (chunks.isEmpty()) {
+                        if (ignorePrimaryKeyFailures && isMigrationFinished()) {
                             break;
                         }
-                        log.log(System.Logger.Level.INFO, "No unassigned chunks, but cluster is still running. Waiting for ghost tasks...");
-                        try {
-                            Thread.sleep(1200);
-                        } catch (InterruptedException ie) {
-                            Thread.currentThread().interrupt();
-                            throw new RuntimeException(ie);
+                        if (!isMigrationFullyFinished()) {
+                            if (limitChunkRetries > 70) {
+                                log.log(System.Logger.Level.ERROR, "CRITICAL: Cluster deadlock detected! Coordinated workers vanished or got stuck.");
+                                break;
+                            }
+                            log.log(System.Logger.Level.INFO, "No unassigned chunks, but cluster is still running. Waiting for ghost tasks...");
+                            try {
+                                Thread.sleep(1200);
+                            } catch (InterruptedException ie) {
+                                Thread.currentThread().interrupt();
+                                throw new RuntimeException(ie);
+                            }
+                            limitChunkRetries++;
+                            continue;
                         }
-                        limitChunkRetries++;
-                        continue;
+                        log.log(System.Logger.Level.INFO, "All chunks are processed");
+                        break;
                     }
-                    log.log(System.Logger.Level.INFO, "All chunks are processed");
-                    break;
+                } else {
+                    if (chunks.isEmpty()) break;
                 }
-            } else {
-                if (chunks.isEmpty()) break;
-            }
-            limitChunkRetries = 0;
-            ExecutorService batchService = Executors.newFixedThreadPool(threadCount);
-            List<Callable<Chunk<?, ?, ?, ?>>> tasks = new ArrayList<>();
+                limitChunkRetries = 0;
+                ExecutorService currentBatchService = Executors.newFixedThreadPool(threadCount);
+                this.batchService = currentBatchService;
+                List<Callable<Chunk<?, ?, ?, ?>>> tasks = new ArrayList<>();
 
-            for (Chunk<?, ?, ?, ?> chunk : chunks) {
-                tasks.add(() -> {
-                    try {
-                        return chunk.allStages(mode, getOutboxTable());
-                    } catch (Exception e) {
-                        Throwable rootCause = e;
-                        while (rootCause.getCause() != null && !(rootCause instanceof SQLException)) {
-                            rootCause = rootCause.getCause();
+                for (Chunk<?, ?, ?, ?> chunk : chunks) {
+                    tasks.add(() -> {
+                        if (shutdownRequested.get() || Thread.currentThread().isInterrupted()) {
+                            throw new InterruptedException("Shutdown requested before chunk start");
                         }
+                        try {
+                            return chunk.allStages(mode, getOutboxTable());
+                        } catch (Exception e) {
+                            if (shutdownRequested.get() || Thread.currentThread().isInterrupted()) {
+                                if (this instanceof JDBCStorage && chunk.getSourceSession() != null) {
+                                    try {
+                                        chunk.getSourceSession().close();
+                                    } catch (Exception ignored) {
+                                    }
+                                }
+                                if (targetStorage instanceof JDBCStorage && chunk.getTargetSession() != null) {
+                                    try {
+                                        chunk.getTargetSession().close();
+                                    } catch (Exception ignored) {
+                                    }
+                                }
+                                throw new RuntimeException("ChunkId = " + chunk.getId() + " interrupted by shutdown signal", e);
+                            }
 
-                        // Обрабатываем ошибку, если чанк уже перелит
-                        String cleanOutboxName = targetStorage.getOutboxTable().getTableName().replace("\"", "").toLowerCase();
-                        String outboxPkConstraint = "\"" + cleanOutboxName + "_pkey\"";
-                        if (rootCause instanceof SQLException sqlEx
-                                && "23505".equals(sqlEx.getSQLState())
-                                && sqlEx.getMessage() != null
-                                && (sqlEx.getMessage().contains("Chunk has already been copied")
+                            Throwable rootCause = e;
+                            while (rootCause.getCause() != null && !(rootCause instanceof SQLException)) {
+                                rootCause = rootCause.getCause();
+                            }
+
+                            // Обрабатываем ошибку, если чанк уже перелит
+                            String cleanOutboxName = targetStorage.getOutboxTable().getTableName().replace("\"", "").toLowerCase();
+                            String outboxPkConstraint = "\"" + cleanOutboxName + "_pkey\"";
+                            if (rootCause instanceof SQLException sqlEx
+                                    && "23505".equals(sqlEx.getSQLState())
+                                    && sqlEx.getMessage() != null
+                                    && (sqlEx.getMessage().contains("Chunk has already been copied")
                                     || sqlEx.getMessage().toLowerCase().contains(outboxPkConstraint))) {
-                            log.log(System.Logger.Level.WARNING,
-                                    "The chunk has already been copied. Chunk ID: {0}", chunk.getId());
+                                log.log(System.Logger.Level.WARNING,
+                                        "The chunk has already been copied. Chunk ID: {0}", chunk.getId());
 
-                            try {
-                                chunk.interStageSaveChunkStatus(PROCESSED, false, null, null, getOutboxTable().tableToString());
-                            } catch (SQLException ignored) {}
+                                try {
+                                    chunk.interStageSaveChunkStatus(PROCESSED, false, null, null, getOutboxTable().tableToString());
+                                } catch (SQLException ignored) {
+                                }
 
-                            if (this instanceof JDBCStorage) {
-                                try { chunk.getSourceSession().close(); } catch (SQLException ignored) {}
+                                if (this instanceof JDBCStorage) {
+                                    try {
+                                        chunk.getSourceSession().close();
+                                    } catch (SQLException ignored) {
+                                    }
+                                }
+                                if (targetStorage instanceof JDBCStorage) {
+                                    try {
+                                        chunk.getTargetSession().close();
+                                    } catch (SQLException ignored) {
+                                    }
+                                }
+
+                                return chunk;
                             }
-                            if (targetStorage instanceof JDBCStorage) {
-                                try { chunk.getTargetSession().close(); } catch (SQLException ignored) {}
+
+                            // Обрабатываем транзиентный сбой БД (падение мастера / промоушен реплики)
+                            if (isTransientDatabaseError(rootCause)) {
+                                try {
+                                    // Если упал target, а source жив — мгновенно возвращаем чанк в очередь UNASSIGNED.
+                                    // Если упал сам source — запрос упадёт в catch, и чанк заберётся через heartbeat после промоушена.
+                                    chunk.interStageSaveChunkStatus(UNASSIGNED, false, null, null, getOutboxTable().tableToString());
+                                } catch (SQLException ignored) {
+                                }
+                                if (this instanceof JDBCStorage && chunk.getSourceSession() != null) {
+                                    try {
+                                        chunk.getSourceSession().close();
+                                    } catch (SQLException ignored) {
+                                    }
+                                }
+                                if (targetStorage instanceof JDBCStorage && chunk.getTargetSession() != null) {
+                                    try {
+                                        chunk.getTargetSession().close();
+                                    } catch (SQLException ignored) {
+                                    }
+                                }
+                                throw new RuntimeException("Transient DB error on ChunkId = " + chunk.getId(), e);
                             }
 
-                            return chunk;
-                        }
+                            // Подавляем ошибку для первичных ключей, если ignorePrimaryKeyFailures = true
+                            if (rootCause instanceof SQLException sqlEx
+                                    && "23505".equals(sqlEx.getSQLState())
+                                    && sqlEx.getMessage() != null
+                                    && sqlEx.getMessage().contains("duplicate key value violates unique constraint")
+                                    && targetStorage.ignorePrimaryKeyFailures) {
+                                log.log(System.Logger.Level.WARNING,
+                                        "Duplicate key violation suppressed. Chunk ID: {0} {1}",
+                                        chunk.getId(), sqlEx.getMessage());
 
-                        // Обрабатываем транзиентный сбой БД (падение мастера / промоушен реплики)
-                        if (isTransientDatabaseError(rootCause)) {
-                            try {
-                                // Если упал target, а source жив — мгновенно возвращаем чанк в очередь UNASSIGNED.
-                                // Если упал сам source — запрос упадёт в catch, и чанк заберётся через heartbeat после промоушена.
-                                chunk.interStageSaveChunkStatus(UNASSIGNED, false, null, null, getOutboxTable().tableToString());
-                            } catch (SQLException ignored) {}
-                            if (this instanceof JDBCStorage && chunk.getSourceSession() != null) {
-                                try { chunk.getSourceSession().close(); } catch (SQLException ignored) {}
+                                try {
+                                    chunk.interStageSaveChunkStatus(PROCESSED_WITH_ERROR, false, null,
+                                            getStackTrace(e), getOutboxTable().tableToString());
+                                } catch (SQLException ex) {
+                                    log.log(System.Logger.Level.ERROR, "Error while saving chunk status: {0}", PROCESSED_WITH_ERROR);
+                                }
+
+                                if (this instanceof JDBCStorage) {
+                                    try {
+                                        chunk.getSourceSession().close();
+                                    } catch (SQLException ignored) {
+                                    }
+                                }
+                                if (targetStorage instanceof JDBCStorage) {
+                                    try {
+                                        chunk.getTargetSession().close();
+                                    } catch (SQLException ignored) {
+                                    }
+                                }
+
+                                return chunk;
                             }
-                            if (targetStorage instanceof JDBCStorage && chunk.getTargetSession() != null) {
-                                try { chunk.getTargetSession().close(); } catch (SQLException ignored) {}
+
+                            if (rootCause instanceof SQLException sqlEx) {
+                                log.log(System.Logger.Level.ERROR, "ChunkId = {0} {1}.{2} failed SQLState: {3}", chunk.getId(),
+                                        chunk.getT2t().sourceTable().getSchemaName(),
+                                        chunk.getT2t().sourceTable().getTableName(),
+                                        sqlEx.getSQLState(), e);
+                            } else {
+                                log.log(System.Logger.Level.ERROR, "ChunkId = {0} {1}.{2} ", chunk.getId(),
+                                        chunk.getT2t().sourceTable().getSchemaName(),
+                                        chunk.getT2t().sourceTable().getTableName(), e);
                             }
-                            throw new RuntimeException("Transient DB error on ChunkId = " + chunk.getId(), e);
-                        }
-
-                        // Подавляем ошибку для первичных ключей, если ignorePrimaryKeyFailures = true
-                        if (rootCause instanceof SQLException sqlEx
-                                && "23505".equals(sqlEx.getSQLState())
-                                && sqlEx.getMessage() != null
-                                && sqlEx.getMessage().contains("duplicate key value violates unique constraint")
-                                && targetStorage.ignorePrimaryKeyFailures) {
-                            log.log(System.Logger.Level.WARNING,
-                                    "Duplicate key violation suppressed. Chunk ID: {0} {1}",
-                                    chunk.getId(), sqlEx.getMessage());
-
                             try {
                                 chunk.interStageSaveChunkStatus(PROCESSED_WITH_ERROR, false, null,
                                         getStackTrace(e), getOutboxTable().tableToString());
                             } catch (SQLException ex) {
-                                log.log(System.Logger.Level.ERROR, "Error while saving chunk status: {0}", PROCESSED_WITH_ERROR);
+                                log.log(System.Logger.Level.ERROR,
+                                        "Error while saving error info for chunk {0}", chunk.getId(), ex);
                             }
-
                             if (this instanceof JDBCStorage) {
-                                try { chunk.getSourceSession().close(); } catch (SQLException ignored) {}
+                                try {
+                                    (chunk.getSourceSession()).close();
+                                    log.log(System.Logger.Level.WARNING, "Source session has been closed due to error");
+                                } catch (SQLException ex) {
+                                    log.log(System.Logger.Level.ERROR,
+                                            "Error while closing source session. ChunkId = {0} {1}.{2} {3}",
+                                            chunk.getId(), chunk.getT2t().sourceTable().getSchemaName(),
+                                            chunk.getT2t().sourceTable().getTableName(), getStackTrace(ex));
+                                }
                             }
                             if (targetStorage instanceof JDBCStorage) {
-                                try { chunk.getTargetSession().close(); } catch (SQLException ignored) {}
+                                try {
+                                    (chunk.getTargetSession()).close();
+                                    log.log(System.Logger.Level.WARNING, "Target session has been closed due to error");
+                                } catch (SQLException ex) {
+                                    log.log(System.Logger.Level.ERROR,
+                                            "Error while closing target session. ChunkId = {0} {1}.{2} {3}",
+                                            chunk.getId(), chunk.getT2t().sourceTable().getSchemaName(),
+                                            chunk.getT2t().sourceTable().getTableName(), getStackTrace(ex));
+                                }
                             }
-
-                            return chunk;
+                            throw new RuntimeException("ChunkId = " + chunk.getId() + " " + e.getMessage(), e);
                         }
-
-                        if (rootCause instanceof SQLException sqlEx) {
-                            log.log(System.Logger.Level.ERROR, "ChunkId = {0} {1}.{2} failed SQLState: {3}", chunk.getId(),
-                                    chunk.getT2t().sourceTable().getSchemaName(),
-                                    chunk.getT2t().sourceTable().getTableName(),
-                                    sqlEx.getSQLState(), e);
-                        } else {
-                            log.log(System.Logger.Level.ERROR, "ChunkId = {0} {1}.{2} ", chunk.getId(),
-                                    chunk.getT2t().sourceTable().getSchemaName(),
-                                    chunk.getT2t().sourceTable().getTableName(), e);
-                        }
-                        try {
-                            chunk.interStageSaveChunkStatus(PROCESSED_WITH_ERROR, false, null,
-                                    getStackTrace(e), getOutboxTable().tableToString());
-                        } catch (SQLException ex) {
-                            log.log(System.Logger.Level.ERROR,
-                                    "Error while saving error info for chunk {0}", chunk.getId(), ex);
-                        }
-                        if (this instanceof JDBCStorage) {
-                            try {
-                                (chunk.getSourceSession()).close();
-                                log.log(System.Logger.Level.WARNING, "Source session has been closed due to error");
-                            } catch (SQLException ex) {
-                                log.log(System.Logger.Level.ERROR,
-                                        "Error while closing source session. ChunkId = {0} {1}.{2} {3}",
-                                        chunk.getId(), chunk.getT2t().sourceTable().getSchemaName(),
-                                        chunk.getT2t().sourceTable().getTableName(), getStackTrace(ex));
-                            }
-                        }
-                        if (targetStorage instanceof JDBCStorage) {
-                            try {
-                                (chunk.getTargetSession()).close();
-                                log.log(System.Logger.Level.WARNING, "Target session has been closed due to error");
-                            } catch (SQLException ex) {
-                                log.log(System.Logger.Level.ERROR,
-                                        "Error while closing target session. ChunkId = {0} {1}.{2} {3}",
-                                        chunk.getId(), chunk.getT2t().sourceTable().getSchemaName(),
-                                        chunk.getT2t().sourceTable().getTableName(), getStackTrace(ex));
-                            }
-                        }
-                        throw new RuntimeException("ChunkId = " + chunk.getId() + " " + e.getMessage(), e);
-                    }
-                });
-            }
-
-            boolean hasFatalErrors = false;
-            boolean hasTransientErrors = false;
-            try {
-                List<Future<Chunk<?, ?, ?, ?>>> futures = batchService.invokeAll(tasks);
-                for (Future<Chunk<?, ?, ?, ?>> future : futures) {
-                    try {
-                        Chunk<?, ?, ?, ?> chunk = future.get();
-                    } catch (Exception e) {
-                        Throwable cause = (e.getCause() != null) ? e.getCause() : e;
-                        lastSubmittedException = cause;
-                        if (isTransientDatabaseError(cause)) {
-                            hasTransientErrors = true;
-                        } else {
-                            hasFatalErrors = true;
-                            errorCounter++;
-                        }
-                    }
+                    });
                 }
-            } catch (InterruptedException e) {
-                log.log(System.Logger.Level.ERROR, "Migration thread was interrupted", e);
-                batchService.shutdownNow();
-                Thread.currentThread().interrupt();
-                throw new RuntimeException(e);
-            } finally {
-                batchService.shutdown();
+
+                boolean hasFatalErrors = false;
+                boolean hasTransientErrors = false;
                 try {
-                    if (!batchService.awaitTermination(5, TimeUnit.MINUTES)) {
-                        batchService.shutdownNow();
+                    List<Future<Chunk<?, ?, ?, ?>>> futures = currentBatchService.invokeAll(tasks);
+                    for (Future<Chunk<?, ?, ?, ?>> future : futures) {
+                        try {
+                            Chunk<?, ?, ?, ?> chunk = future.get();
+                        } catch (Exception e) {
+                            if (shutdownRequested.get()) {
+                                break;
+                            }
+                            Throwable cause = (e.getCause() != null) ? e.getCause() : e;
+                            lastSubmittedException = cause;
+                            if (isTransientDatabaseError(cause)) {
+                                hasTransientErrors = true;
+                            } else {
+                                hasFatalErrors = true;
+                                errorCounter++;
+                            }
+                        }
                     }
                 } catch (InterruptedException e) {
-                    batchService.shutdownNow();
+                    currentBatchService.shutdownNow();
                     Thread.currentThread().interrupt();
+                    if (shutdownRequested.get()) {
+                        break;
+                    }
+                    log.log(System.Logger.Level.ERROR, "Migration thread was interrupted", e);
+                    throw new RuntimeException(e);
+                } finally {
+                    this.batchService = null;
+                    if (shutdownRequested.get()) {
+                        currentBatchService.shutdownNow();
+                        try {
+                            currentBatchService.awaitTermination(3, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    } else {
+                        currentBatchService.shutdown();
+                        try {
+                            if (!currentBatchService.awaitTermination(5, TimeUnit.MINUTES)) {
+                                currentBatchService.shutdownNow();
+                            }
+                        } catch (InterruptedException e) {
+                            currentBatchService.shutdownNow();
+                            Thread.currentThread().interrupt();
+                        }
+                    }
                 }
-            }
 
-            if (hasFatalErrors) {
-                if (errorCounter > (threadCount * 2)) {
-                    log.log(System.Logger.Level.ERROR,
-                            "Critical error threshold reached ({0}/{1}). Finishing pipeline...",
-                            errorCounter, threadCount * 2, lastSubmittedException);
-                    setSuccessful(false);
-                    throw new RuntimeException("Unrecoverable error in migration pipeline " + getInstanceUuid(),
-                            lastSubmittedException);
-                } else {
+                if (shutdownRequested.get()) {
+                    break;
+                }
+
+                if (hasFatalErrors) {
+                    if (errorCounter > (threadCount * 2)) {
+                        log.log(System.Logger.Level.ERROR,
+                                "Critical error threshold reached ({0}/{1}). Finishing pipeline...",
+                                errorCounter, threadCount * 2, lastSubmittedException);
+                        setSuccessful(false);
+                        throw new RuntimeException("Unrecoverable error in migration pipeline " + getInstanceUuid(),
+                                lastSubmittedException);
+                    } else {
+                        log.log(System.Logger.Level.WARNING,
+                                "Batch execution had fatal errors. Total accumulated errors: {0}. Proceeding to next batch... {1}",
+                                errorCounter, getInstanceUuid());
+                    }
+                } else if (hasTransientErrors) {
+                    transientBatchErrors++;
+                    if (transientBatchErrors > 20) {
+                        log.log(System.Logger.Level.ERROR,
+                                "Database failover timeout exceeded after {0} batch retries {1}.",
+                                transientBatchErrors, getInstanceUuid());
+                        setSuccessful(false);
+                        throw new RuntimeException("Unrecoverable database connection loss", lastSubmittedException);
+                    }
                     log.log(System.Logger.Level.WARNING,
-                            "Batch execution had fatal errors. Total accumulated errors: {0}. Proceeding to next batch... {1}",
-                            errorCounter, getInstanceUuid());
+                            "Transient DB failover error in batch (attempt {0}/20). Waiting 1.5s ...", transientBatchErrors);
+                    try {
+                        Thread.sleep(1_500);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        if (shutdownRequested.get()) {
+                            break;
+                        }
+                        throw new RuntimeException(ie);                    }
+                } else {
+                    errorCounter = 0;
+                    transientBatchErrors = 0;
                 }
-            } else if (hasTransientErrors) {
-                transientBatchErrors++;
-                if (transientBatchErrors > 20) {
-                    log.log(System.Logger.Level.ERROR,
-                            "Database failover timeout exceeded after {0} batch retries {1}.",
-                            transientBatchErrors, getInstanceUuid());
-                    setSuccessful(false);
-                    throw new RuntimeException("Unrecoverable database connection loss", lastSubmittedException);
+
+                if (shutdownRequested.get()) {
+                    break;
                 }
-                log.log(System.Logger.Level.WARNING,
-                        "Transient DB failover error in batch (attempt {0}/20). Waiting 1.5s ...", transientBatchErrors);
-                try {
-                    Thread.sleep(1_500);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    throw new RuntimeException(ie);
-                }
-            } else {
-                errorCounter = 0;
-                transientBatchErrors = 0;
+                tasks.clear();
+                chunks.clear();
+                printMemInfo();
+                printChunkStatus();
+            } while (true);
+
+            if (shutdownRequested.get()) {
+                setSuccessful(false);
+                return;
             }
 
-            tasks.clear();
-            chunks.clear();
-            printMemInfo();
-            printChunkStatus();
-        } while (true);
-
-        if (!clusterMode) {
-            finalizeMigration(targetStorage, configs, mode);
-        } else {
-            long cleanupLockId = Math.abs((long) (configs.getFirst().fromTaskName() + getOutboxTable().getTableName()).hashCode() + 999);
-            Connection cleanupLockConn = acquireDistributedLock(cleanupLockId);
-            try {
+            if (!clusterMode) {
                 finalizeMigration(targetStorage, configs, mode);
-            } finally {
-                releaseDistributedLock(cleanupLockConn, cleanupLockId);
+            } else {
+                long cleanupLockId = Math.abs((long) (configs.getFirst().fromTaskName() + getOutboxTable().getTableName()).hashCode() + 999);
+                Connection cleanupLockConn = acquireDistributedLock(cleanupLockId);
+                try {
+                    finalizeMigration(targetStorage, configs, mode);
+                } finally {
+                    releaseDistributedLock(cleanupLockConn, cleanupLockId);
+                }
             }
+
+        } finally {
+            this.runnerThread = null;
         }
     }
 
@@ -601,7 +679,7 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
             log.log(System.Logger.Level.INFO, "Chunk lookup SQL: {0}", chunkLookupSql);
             String fetchQuery = buildFetchStatement(config, t2t);
             String orderByClause = targetTable.buildOrderBy(config);
-            log.log(System.Logger.Level.DEBUG,"Fetch query for table {0}.{1}: {2} {3}",
+            log.log(System.Logger.Level.INFO,"Fetch query for table {0}.{1}: {2} {3}",
                     t2t.sourceTable().getSchemaName(), t2t.sourceTable().getTableName(), fetchQuery, orderByClause);
 
             migrationContexts.add(new TableMigrationContext(config, t2t, chunkLookupSql, fetchQuery, orderByClause));
@@ -676,6 +754,33 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
                 isNullable,
                 defaultValue
         );
+    }
+
+    public void forceStop() {
+        if (shutdownRequested.compareAndSet(false, true)) {
+            log.log(System.Logger.Level.WARNING,
+                    "{0} Immediate shutdown requested (SIGINT/SIGTERM). Interrupting active transfers...",
+                    getInstanceUuid());
+            ExecutorService currentBatch = this.batchService;
+            if (currentBatch != null) {
+                currentBatch.shutdownNow();
+            }
+            Thread runner = this.runnerThread;
+            if (runner != null) {
+                runner.interrupt();
+            }
+        }
+    }
+
+    private void printVersion(Storage targetStorage) {
+        log.log(System.Logger.Level.INFO, "SOURCE version: {0}", getStorageVersion());
+        log.log(System.Logger.Level.INFO, "TARGET version: {0}", targetStorage.getStorageVersion());
+        log.log(System.Logger.Level.INFO, "THREADS: {0}", threadCount);
+        log.log(System.Logger.Level.INFO, "FETCH_SIZE: {0}", String.valueOf(getFetchSize()));
+    }
+
+    public boolean isShutdownRequested() {
+        return shutdownRequested.get();
     }
 
     public String getInstanceUuid() {

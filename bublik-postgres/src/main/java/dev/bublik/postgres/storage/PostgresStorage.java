@@ -395,7 +395,6 @@ public class PostgresStorage extends JDBCStorage {
 
     @Override
     public void getAnchorPoint() throws SQLException {
-        long xMin;
         String snapshotSql = "WITH snap AS (SELECT pg_current_snapshot() AS s) " +
                 "SELECT s::text, pg_snapshot_xmin(s)::text::bigint FROM snap";
         try (Connection connection = this.getPoolConnection();
@@ -403,8 +402,7 @@ public class PostgresStorage extends JDBCStorage {
              ResultSet rs = stmt.executeQuery(snapshotSql)) {
             rs.next();
             setTransactionalCheckpointId(rs.getString(1));
-            xMin = rs.getLong(2);
-            setxMin(String.valueOf(xMin));
+            setxMin(String.valueOf(rs.getLong(2)));
         } catch (SQLException e) {
             log.log(System.Logger.Level.ERROR, "Error while getting current XMIN", e);
             throw e;

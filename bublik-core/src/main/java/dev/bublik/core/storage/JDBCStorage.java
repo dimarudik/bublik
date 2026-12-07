@@ -212,15 +212,25 @@ public abstract class JDBCStorage extends Storage implements JDBCStorageService 
 
     @Override
     public void closeStorage() {
+        if (!resourcesClosed.compareAndSet(false, true)) {
+            return;
+        }
+
         if (this.snapshotAnchorConnection != null) {
             try {
-                if (!this.snapshotAnchorConnection.isClosed()) {
-                    this.snapshotAnchorConnection.rollback(); // Закрываем транзакцию в PG
-                    this.snapshotAnchorConnection.close();
+                if (!this.snapshotAnchorConnection.isClosed() && !this.snapshotAnchorConnection.getAutoCommit()) {
+                    this.snapshotAnchorConnection.rollback();
                 }
             } catch (Exception e) {
-                log.log(System.Logger.Level.ERROR, "Error closing global snapshot anchor connection: {0}", e.getMessage());
+                log.log(System.Logger.Level.ERROR, "Error rolling back global snapshot anchor connection: {0}", e.getMessage());
             } finally {
+                try {
+                    if (!this.snapshotAnchorConnection.isClosed()) {
+                        this.snapshotAnchorConnection.close();
+                    }
+                } catch (Exception e) {
+                    log.log(System.Logger.Level.ERROR, "Error closing global snapshot anchor connection: {0}", e.getMessage());
+                }
                 this.snapshotAnchorConnection = null;
             }
         }
@@ -230,29 +240,25 @@ public abstract class JDBCStorage extends Storage implements JDBCStorageService 
                 if (!this.signalConnection.isClosed()) {
                     this.signalConnection.close();
                 }
-            } catch (Exception e) {
-//                log.log(System.Logger.Level.ERROR, "Error of closing dynamic heartbeat connection: {0}", e.getMessage());
+            } catch (Exception ignored) {
             } finally {
                 this.signalConnection = null;
             }
         }
 
-        if (dataSource instanceof HikariDataSource hikariDataSource && isManaged) {
-            hikariDataSource.close();
-            log.log(System.Logger.Level.INFO, "HikariDataSource closed successfully.");
-        } else {
-            log.log(System.Logger.Level.WARNING, "DataSource is not an instance of HikariDataSource, cannot close.");
-        }
-
-        if (isManaged && dataSource instanceof AutoCloseable) {
-            try {
-                ((AutoCloseable) dataSource).close();
-                log.log(System.Logger.Level.INFO, "Bublik-managed HikariDataSource successfully closed.");
-            } catch (Exception e) {
-                log.log(System.Logger.Level.ERROR, "Error closing managed HikariDataSource: {0}", e.getMessage());
-            }
-        } else {
+        if (!isManaged) {
             log.log(System.Logger.Level.DEBUG, "DataSource is managed by external system (e.g. Spring). Skipping closure.");
+        } else if (dataSource instanceof AutoCloseable closeable) {
+            try {
+                closeable.close();
+                log.log(System.Logger.Level.INFO, "Bublik-managed DataSource ({0}) closed successfully.",
+                        dataSource.getClass().getSimpleName());
+            } catch (Exception e) {
+                log.log(System.Logger.Level.ERROR, "Error closing managed DataSource: {0}", e.getMessage());
+            }
+        } else if (dataSource != null) {
+            log.log(System.Logger.Level.WARNING, "DataSource ({0}) does not implement AutoCloseable, cannot close.",
+                    dataSource.getClass().getName());
         }
     }
 
