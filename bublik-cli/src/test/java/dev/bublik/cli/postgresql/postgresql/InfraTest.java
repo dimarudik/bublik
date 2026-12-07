@@ -15,15 +15,18 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.images.builder.Transferable;
 
+import java.io.File;
 import java.io.IOException;
 import java.sql.*;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static dev.bublik.core.util.Utils.getStackTrace;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class InfraTest {
     private static final System.Logger log = System.getLogger(InfraTest.class.getName());
@@ -126,6 +129,117 @@ public class InfraTest {
         network.close();
     }
 
+    public static class SigTermRunner {
+        public static void main(String[] args) throws Exception {
+            Map<String, String> fromProps = new HashMap<>();
+            fromProps.put("url", System.getProperty("fromUrl"));
+            fromProps.put("user", System.getProperty("fromUser"));
+            fromProps.put("password", System.getProperty("fromPassword"));
+            fromProps.put("fetchSize", "1000");
+            fromProps.put("chunkTableName", System.getProperty("chunkTableName"));
+
+            Map<String, String> toProps = new HashMap<>();
+            toProps.put("url", System.getProperty("toUrl"));
+            toProps.put("user", System.getProperty("toUser"));
+            toProps.put("password", System.getProperty("toPassword"));
+            toProps.put("outboxTableName", System.getProperty("outboxTableName"));
+
+            ConnectionProperty property = new ConnectionProperty(4, fromProps, toProps);
+            List<Config> configs = Collections.singletonList(
+                    Config.builder().from("public", "s").to("public", "sig_term").build()
+            );
+
+            StorageService.init(property, configs, 70_000);
+            System.exit(0);
+        }
+    }
+
+    @Test
+    void sigTerm() throws Exception {
+        log.log(System.Logger.Level.INFO, "Starting test sigTerm...");
+        ConnectionProperty connectionProperty = getConnectionProperty(4, "sigterm");
+        List<Config> configs = Collections.singletonList(
+                Config.builder().from("public", "s").to("public", "sig_term").build()
+        );
+
+        String javaBin = System.getProperty("java.home") + File.separator + "bin" + File.separator + "java";
+        String classpath = System.getProperty("java.class.path");
+
+        ProcessBuilder pb = new ProcessBuilder(
+                javaBin,
+                "-Xmx256m",
+                "-cp", classpath,
+                "-DfromUrl=" + connectionProperty.getFromProperty().getProperty("url"),
+                "-DfromUser=" + connectionProperty.getFromProperty().getProperty("user"),
+                "-DfromPassword=" + connectionProperty.getFromProperty().getProperty("password"),
+                "-DchunkTableName=" + connectionProperty.getFromProperty().getProperty("chunkTableName"),
+                "-DtoUrl=" + connectionProperty.getToProperty().getProperty("url"),
+                "-DtoUser=" + connectionProperty.getToProperty().getProperty("user"),
+                "-DtoPassword=" + connectionProperty.getToProperty().getProperty("password"),
+                "-DoutboxTableName=" + connectionProperty.getToProperty().getProperty("outboxTableName"),
+                InfraTest.class.getName() + "$SigTermRunner"
+        );
+        pb.inheritIO();
+
+        Process bublikProcess = pb.start();
+        try {
+            // 1. Ждём, пока дочерний процесс создаст метатаблицы и перельёт хотя бы 1 чанк
+            int copiedBeforeKill = 0;
+            for (int i = 0; i < 60; i++) {
+                copiedBeforeKill = countRows(connectionProperty.getToProperty(), "select count(*) from public.sig_term");
+                if (copiedBeforeKill > 0) {
+                    break;
+                }
+                Thread.sleep(500);
+            }
+            assertTrue(copiedBeforeKill > 0, "Миграция не успела стартовать до отправки SIGTERM");
+
+            // 2. Отправляем реальный сигнал SIGTERM (kill -15) дочернему процессу
+            log.log(System.Logger.Level.INFO,
+                    "[SIGTERM] Sending SIGTERM to Bublik process (copied rows so far: {0})...", copiedBeforeKill);
+            bublikProcess.destroy();
+
+            // 3. Проверяем, что forceStop() и ShutdownHook быстро завершили процесс
+            boolean exitedGracefully = bublikProcess.waitFor(15, TimeUnit.SECONDS);
+            assertTrue(exitedGracefully, "Процесс Бублика завис и не завершился по SIGTERM за 15 секунд!");
+
+            // 4. Ждём до 3 секунд, пока PostgreSQL уберёт разорванные backend-сессии из pg_stat_activity
+            int activeSrcConnections = -1;
+            int activeTrgConnections = -1;
+            for (int i = 0; i < 30; i++) {
+                activeSrcConnections = countRows(connectionProperty.getFromProperty(),
+                        "select count(*) from pg_stat_activity where application_name = 'bublik_sigterm'");
+                activeTrgConnections = countRows(connectionProperty.getToProperty(),
+                        "select count(*) from pg_stat_activity where application_name = 'bublik_sigterm'");
+                if (activeSrcConnections == 0 && activeTrgConnections == 0) {
+                    break;
+                }
+                Thread.sleep(100);
+            }
+
+            log.log(System.Logger.Level.INFO, "Active DB connections after SIGTERM -> Source: {0}, Target: {1}",
+                    activeSrcConnections, activeTrgConnections);
+            assertEquals(0, activeSrcConnections, "На источнике остались незакрытые соединения после SIGTERM!");
+            assertEquals(0, activeTrgConnections, "На приёмнике остались незакрытые соединения после SIGTERM!");
+
+            // 5. Докатываем оставшиеся чанки (rows = 0) и проверяем консистентность данных
+            log.log(System.Logger.Level.INFO, "[RESUME] Resuming interrupted migration with rows = 0...");
+            StorageService.init(connectionProperty, configs, 0);
+
+            int sourceCount = countRows(connectionProperty.getFromProperty(), "select count(*) from public.s");
+            int targetCount = countRows(connectionProperty.getToProperty(), "select count(*) from public.sig_term");
+            log.log(System.Logger.Level.INFO, "Source count: {0}, Target count: {1}", sourceCount, targetCount);
+            log.log(System.Logger.Level.INFO, "Finished test sigTerm...");
+
+            assertEquals(sourceCount, targetCount,
+                    "После прерывания по SIGTERM и рестарта Бублик потерял или задублировал строки!");
+        } finally {
+            if (bublikProcess.isAlive()) {
+                bublikProcess.destroyForcibly();
+            }
+        }
+    }
+
     @Test
     void databasePromoteFailover() throws Exception {
         log.log(System.Logger.Level.INFO, "Starting test databasePromoteFailover...");
@@ -175,7 +289,6 @@ public class InfraTest {
         log.log(System.Logger.Level.INFO,
                 "Source count (New Master): {0}, Target count: {1}", sourceCount, targetCount);
         log.log(System.Logger.Level.INFO, "Finished test databasePromoteFailover...");
-//        Thread.sleep(900_000);
         assertEquals(sourceCount, targetCount,
                 "Фейловер с промоушеном провалился! Бублик потерял чанки или не смог продолжить запись на новый мастер.");
     }

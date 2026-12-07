@@ -19,4 +19,9 @@ create table public.k8s_killpod (
     id2 int,
     name varchar(256)
 );
+create table public.sig_term (
+    id1 int,
+    id2 int,
+    name varchar(256)
+);
 create table public.big (image bytea);
