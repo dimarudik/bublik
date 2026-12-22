@@ -170,4 +170,33 @@ public class YDBTable extends Table {
     public String buildOrderBy(Config config) {
         return "";
     }
+
+    @Override
+    public String tableToString() {
+        if (getSchemaName() == null) {
+            return getTableName();
+        } else {
+            return getSchemaName() + "/" + getTableName();
+        }
+    }
+
+    private YDBTable(YDBTable.Builder builder) {
+        super(builder);
+    }
+
+    public static class Builder extends Table.Builder<YDBTable, YDBTable.Builder> {
+        public Builder(String schemaName, String tableName) {
+            super(schemaName, tableName);
+        }
+
+        @Override
+        protected YDBTable.Builder self() {
+            return this;
+        }
+
+        @Override
+        public YDBTable build() {
+            return new YDBTable(this);
+        }
+    }
 }

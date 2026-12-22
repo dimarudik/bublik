@@ -28,7 +28,7 @@ import java.util.Properties;
 import static dev.bublik.cli.App.getConfigs;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-@Disabled
+//@Disabled
 public class OracleToYDBTest {
     private static int rows = 50000;
     private static boolean sync = false;
@@ -51,15 +51,27 @@ public class OracleToYDBTest {
         ports.add("8765:8765");
         target.setPortBindings(ports);
         target.start();
-        while ((!target.isRunning()) && (!source.isRunning())) {
-            try {
-                Thread.sleep(1000);
-            } catch (InterruptedException e) {
-                throw new RuntimeException(e);
+        waitForYdbReady(getJdbcPropertiesOfYdb(target));
+    }
+
+    private static void waitForYdbReady(Properties targetProperties) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 60_000;
+        while (System.currentTimeMillis() < deadline) {
+            try (Connection connection = DriverManager.getConnection(
+                    targetProperties.getProperty("url"),
+                    targetProperties.getProperty("user"),
+                    targetProperties.getProperty("password"));
+                 Statement stmt = connection.createStatement()) {
+                stmt.executeUpdate("CREATE TABLE _ydb_healthcheck (id Int32, PRIMARY KEY (id))");
+                stmt.executeUpdate("DROP TABLE _ydb_healthcheck");
+                return;
+            } catch (SQLException e) {
+                Thread.sleep(500);
             }
         }
-        Thread.sleep(10_000);
+        throw new IllegalStateException("YDB storage pools were not initialized within 60 seconds");
     }
+
 
     @AfterAll
     static void clear() {

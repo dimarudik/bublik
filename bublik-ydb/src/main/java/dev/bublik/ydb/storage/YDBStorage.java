@@ -101,7 +101,7 @@ public class YDBStorage extends JDBCStorage {
             Statement createTable = connection.createStatement();
             createTable.executeUpdate(DDL_CREATE_OUTBOX_TABLE.replace("$tableName", getOutboxTable().tableToString()));
             createTable.close();
-            log.log(System.Logger.Level.INFO, "Outbox table created successfully");
+            log.log(System.Logger.Level.INFO, "Outbox table {0} created successfully", getOutboxTable().tableToString());
         } catch (SQLException e) {
             log.log(System.Logger.Level.ERROR, "{0}", getStackTrace(e));
         }
@@ -381,12 +381,12 @@ public class YDBStorage extends JDBCStorage {
 
     @Override
     public Table getDefaultSourceOutboxTable() {
-        return new DummyTable.Builder("UNDEFINED","UNDEFINED").build();
+        return new YDBTable.Builder("UNDEFINED","UNDEFINED").build();
     }
 
     @Override
     public Table getDefaultTargetOutboxTable() {
-        return new DummyTable.Builder("UNDEFINED","UNDEFINED").build();
+        return new YDBTable.Builder("/local","_outbox_").build();
     }
 
     @Override
@@ -481,7 +481,7 @@ public class YDBStorage extends JDBCStorage {
             Connection connection = (Connection) chunk.getTargetSession();
             PreparedStatement ps = connection.prepareStatement(DML_INSERT_OUTBOX_TABLE.replace(
                     "$tableName", getOutboxTable().tableToString()));
-            ps.setInt(1, (int) chunk.getId());
+            ps.setLong(1, (Long) chunk.getId());
             ps.setString(2, chunk.getConfig().fromTaskName());
             ps.setLong(3, chunk.getCopied());
             long r = ps.executeUpdate();

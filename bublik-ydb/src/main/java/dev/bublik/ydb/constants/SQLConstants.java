@@ -2,14 +2,14 @@ package dev.bublik.ydb.constants;
 
 public abstract class SQLConstants {
     public static final String DDL_DROP_OUTBOX_TABLE =
-            "drop table if exists $tableName_outbox";
+            "drop table if exists `$tableName`";
     public static final String DDL_CREATE_OUTBOX_TABLE =
-            "create table $tableName_outbox (" +
-                    "chunk_id Uint32, " +
+            "create table `$tableName` (" +
+                    "chunk_id Int64, " +
                     "task_name String, " +
-                    "rows Uint64, " +
+                    "rows Int64, " +
                     "primary key(chunk_id))";
     public static final String DML_INSERT_OUTBOX_TABLE =
-            "insert into $tableName_outbox (chunk_id, task_name, rows) " +
+            "insert into `$tableName` (chunk_id, task_name, rows) " +
                     "values (?, ?, ?)";
 }
