@@ -1261,7 +1261,7 @@ public class PostgresStorage extends JDBCStorage {
             insertProcessedChunkInfo(chunk);
             connectionTo.commit();
 
-            return new LogMessage(chunk.getStartTime(), System.currentTimeMillis(), "PostgreSQL COPY");
+            return new LogMessage(chunk.getStartTime(), System.currentTimeMillis(), "COPY");
         } else {
             throw new SQLException("Chunk has already been copied (Duplicate detected during failover promote lag)", "23505");
         }
@@ -1966,8 +1966,10 @@ public class PostgresStorage extends JDBCStorage {
         try (Connection connection = getPoolConnection()) {
             fulfillChunks(configs, required, connection);
             connection.commit();
-            log.log(System.Logger.Level.INFO, "Chunk table {0} fulfilled successfully by {1}",
-                    getOutboxTable().tableToString(), getInstanceUuid());
+            log.log(System.Logger.Level.INFO, "Chunk table {0} fulfilled successfully",
+                    getOutboxTable().tableToString());
+//            log.log(System.Logger.Level.INFO, "Chunk table {0} fulfilled successfully by {1}",
+//                    getOutboxTable().tableToString(), getInstanceUuid());
         }
     }
 
@@ -2065,8 +2067,8 @@ public class PostgresStorage extends JDBCStorage {
                 createTable.executeUpdate(DDL_CREATE_CHUNK_TABLE.replace("$tableName",
                         getOutboxTable().tableToString()));
                 connection.commit();
-                log.log(System.Logger.Level.INFO, "Chunk table {0} created successfully by {1}",
-                        getOutboxTable().tableToString(), getInstanceUuid());
+                log.log(System.Logger.Level.INFO, "Chunk table {0} created successfully",
+                        getOutboxTable().tableToString());
             } else {
                 createTable.executeUpdate(DDL_CREATE_CHUNK_TABLE.replace("$tableName",
                         getOutboxTable().tableToString()));

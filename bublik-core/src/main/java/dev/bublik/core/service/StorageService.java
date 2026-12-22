@@ -190,7 +190,7 @@ public interface StorageService {
         try {
             log.log(System.Logger.Level.INFO, "WORKSTATION: {0}", InetAddress.getLocalHost().getHostName());
         } catch (Exception e) {
-            log.log(System.Logger.Level.WARNING, "Unknown workstation");
+            log.log(System.Logger.Level.INFO, "Unknown workstation");
         }
         Runtime runtime = Runtime.getRuntime();
         int vCPU = runtime.availableProcessors();
@@ -199,6 +199,8 @@ public interface StorageService {
         if (vCPU <= 4 && vCPU < property.getThreadCount()) {
             property.setThreadCount(vCPU);
             log.log(System.Logger.Level.INFO, "Thread count throttled to {0}", property.getThreadCount());
+        } else {
+            log.log(System.Logger.Level.INFO, "Thread count: {0}", property.getThreadCount());
         }
         long byteToMb = 1024L * 1024L;
         long maxMemory = runtime.maxMemory();

@@ -10,9 +10,12 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.JdbcDatabaseContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
 
 import java.io.IOException;
 import java.sql.*;
+import java.time.Duration;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
@@ -21,7 +24,7 @@ import static dev.bublik.cli.App.getConfigs;
 import static dev.bublik.cli.TestUtils.getJdbcProperties;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-@Disabled
+//@Disabled
 public class PostgresToYDBTest {
     private static int rows = 50000;
     private static boolean sync = false;
@@ -30,7 +33,10 @@ public class PostgresToYDBTest {
             .withInitScript("./postgresql/ydb/sql/pg-init.sql");
     private static YdbDockerContainer target =
             new YdbDockerContainer(new YdbEnvironment(), new PortsGenerator())
-                    .withCreateContainerCmdModifier(cmd -> cmd.withHostName("localhost"));
+                    .withCreateContainerCmdModifier(cmd -> cmd.withHostName("localhost"))
+//                    .waitingFor(Wait.forLogMessage(""))
+//                    .withStartupTimeout(Duration.of(10, ChronoUnit.MINUTES))
+            ;
 
     @BeforeAll
     static void setUp() throws SQLException, InterruptedException {
@@ -42,7 +48,9 @@ public class PostgresToYDBTest {
         ports.add("8765:8765");
         target.setPortBindings(ports);
         target.start();
-        while (!target.isRunning() && !source.isRunning()) {
+        waitForYdbReady(getJdbcPropertiesOfYdb(target));
+/*
+        while (!target.isRunning()) {
             try {
                 Thread.sleep(1000);
             } catch (InterruptedException e) {
@@ -50,6 +58,25 @@ public class PostgresToYDBTest {
             }
         }
         Thread.sleep(7_000);
+*/
+    }
+
+    private static void waitForYdbReady(Properties targetProperties) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 60_000;
+        while (System.currentTimeMillis() < deadline) {
+            try (Connection connection = DriverManager.getConnection(
+                    targetProperties.getProperty("url"),
+                    targetProperties.getProperty("user"),
+                    targetProperties.getProperty("password"));
+                 Statement stmt = connection.createStatement()) {
+                stmt.executeUpdate("CREATE TABLE _ydb_healthcheck (id Int32, PRIMARY KEY (id))");
+                stmt.executeUpdate("DROP TABLE _ydb_healthcheck");
+                return;
+            } catch (SQLException e) {
+                Thread.sleep(500);
+            }
+        }
+        throw new IllegalStateException("YDB storage pools were not initialized within 60 seconds");
     }
 
     @AfterAll
@@ -66,7 +93,8 @@ public class PostgresToYDBTest {
     }
 
     @Test
-    public void postgresToYDB() throws InterruptedException, IOException {
+    public void postgresToYDB() throws Exception {
+//        Thread.sleep(900_000);
         Properties sourceProperties = getJdbcProperties(source);
         Properties targetProperties = getJdbcPropertiesOfYdb(target);
         createTargetTable(targetProperties);

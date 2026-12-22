@@ -289,11 +289,16 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
                                 return chunk;
                             }
 
-                            // Обрабатываем транзиентный сбой БД (падение мастера / промоушен реплики)
                             if (isTransientDatabaseError(rootCause)) {
+//                                log.log(System.Logger.Level.ERROR, "Transient error occurred. Chunk: {0}", chunk.getId(), e);
+                                if (rootCause instanceof SQLException sqlEx) {
+                                    log.log(System.Logger.Level.ERROR, "Transient error occurred. ChunkId = {0} {1}.{2} failed SQLState: {3}",
+                                            chunk.getId(),
+                                            chunk.getT2t().sourceTable().getSchemaName(),
+                                            chunk.getT2t().sourceTable().getTableName(),
+                                            sqlEx.getSQLState(), e);
+                                }
                                 try {
-                                    // Если упал target, а source жив — мгновенно возвращаем чанк в очередь UNASSIGNED.
-                                    // Если упал сам source — запрос упадёт в catch, и чанк заберётся через heartbeat после промоушена.
                                     chunk.interStageSaveChunkStatus(UNASSIGNED, false, null, null, getOutboxTable().tableToString());
                                 } catch (SQLException ignored) {
                                 }
@@ -397,6 +402,7 @@ public abstract class Storage implements StorageService, Wrapper, AutoCloseable,
                         try {
                             Chunk<?, ?, ?, ?> chunk = future.get();
                         } catch (Exception e) {
+//                            log.log(System.Logger.Level.ERROR, "Error while processing chunk", e);
                             if (shutdownRequested.get()) {
                                 break;
                             }
